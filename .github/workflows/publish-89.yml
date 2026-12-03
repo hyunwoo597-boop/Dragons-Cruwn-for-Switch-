@@ -1,0 +1,36 @@
+name: Publish verified PS4NX 89
+on:
+  push:
+    branches: [publish/ps4nx-89]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Reconstruct, verify and publish runtime and installer
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bsdiff
+          cp main-89.patch installer-89.patch "$RUNNER_TEMP/"
+          git switch -c delivery 04985b36c8e45c18661bd0ab16722a72108b5b7b
+          test "$(head -n 1 version.txt)" = ps4nx-88
+          echo '0f337a32676e19b6aa543842770c0b825f7a911d68bf8cd66c44edabb5663f28  main' | sha256sum -c
+          bspatch main main.new "$RUNNER_TEMP/main-89.patch"
+          bspatch ps4nx_installer.nro installer.new "$RUNNER_TEMP/installer-89.patch"
+          echo '1de861044ffe856245590e83a7d679b3335f95c4a0d32319d363e797227f764d  main.new' | sha256sum -c
+          echo '8951908b7497bf76a88d179a8c4380fb1cb781061cddbfa278e2b9c94fd756e7  installer.new' | sha256sum -c
+          test "$(wc -c < main.new)" = 20120132
+          test "$(wc -c < installer.new)" = 24948812
+          mv main.new main
+          mv installer.new ps4nx_installer.nro
+          printf '%s\n' ps4nx-89 20120132 1de861044ffe856245590e83a7d679b3335f95c4a0d32319d363e797227f764d > version.txt
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git add main ps4nx_installer.nro version.txt
+          git commit -m 'Publish verified ps4nx-89 second communications wheel'
+          git push origin HEAD:refs/heads/main
