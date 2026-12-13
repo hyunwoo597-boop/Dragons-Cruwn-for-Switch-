@@ -463,7 +463,7 @@ void DrawLargeSwitchRankList(float em) {
         if(board_category>=2)std::snprintf(record,sizeof(record),"%u%s",row.ms,board_category==3?"승":"종");
         else std::snprintf(record,sizeof(record),"%u:%02u.%03u",row.ms/60000,(row.ms/1000)%60,row.ms%1000);
         draw->AddText(font,rankSize,{x+em*.80f,cy-rankSize*.5f},color,rank);
-        const float side=std::min(rowHeight*.80f,em*3.2f),cx=x+em*4.3f;
+        const float side=std::min(rowHeight*.96f,em*5.2f),cx=x+em*3.0f+side*.5f; // portrait larger than the text
         if(auto* face=BoardPortrait(row.klass)){
             const float fit=side/float(std::max(face->Width,face->Height));
             const float fw=face->Width*fit,fh=face->Height*fit;
