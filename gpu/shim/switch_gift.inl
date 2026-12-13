@@ -41,7 +41,10 @@ const dcp::gift::Item* GiftChosen() {
 }
 
 std::string GiftAttack(const dcp::gift::Item& item) {
-    if (!item.attack_min && !item.attack_max) return "-";
+    // Only weapons (item list 187..348) carry an attack range; other gear keeps unrelated bytes there (PC port 2.0.0
+    // inventory_data.cpp HasAttack).
+    const bool weapon = item.definition >= 187 && item.definition < 349;
+    if (!weapon || item.attack_min > item.attack_max || (!item.attack_min && !item.attack_max)) return "-";
     if (item.attack_min == item.attack_max) return std::to_string(item.attack_min);
     return std::to_string(item.attack_min) + " - " + std::to_string(item.attack_max);
 }
