@@ -583,7 +583,10 @@ std::vector<RowRef> RowsOf(Page page, const CheatRows& cheats) {
         for (size_t i=0; i<std::size(board_titles); ++i) rows.push_back({Kind::Leaderboard,i});
         return rows;
     }
-    if (page == Page::Online) rows.push_back({Kind::MultiplayerRoom, 0});
+    if (page == Page::Online) {
+        rows.push_back({Kind::MultiplayerRoom, 0});
+        rows.push_back({Kind::Gift, 0}); // PS4NX: item gifting to a Switch party member
+    }
     if (page == Page::Switch) {
         rows.push_back({Kind::Credits, 0}); // PS4NX: the makers first on the System tab
         rows.push_back({Kind::Update, 0});  // PS4NX: update second, right under the makers
@@ -621,7 +624,6 @@ std::vector<RowRef> RowsOf(Page page, const CheatRows& cheats) {
         rows.push_back({Kind::TexPrep, 0});    // PS4NX: big texture preparation last on the tab
 #endif
     } else if (page == Page::Room) {
-        rows.push_back({Kind::Gift, 0}); // PS4NX: item gifting to a Switch party member
         rows.push_back({Kind::Chat, 0});
         for (size_t i = 0; i < ChatLines().size(); ++i) rows.push_back({Kind::Chat, i + 1});
     } else if (page == Page::Mods) {
