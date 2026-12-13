@@ -171,7 +171,7 @@ struct PadChord {
 };
 std::map<uint32_t, PadChord> pad_chords;
 
-enum class Kind { Setting, NxSetting, Cheat, Info, Online, Restart, Update, ModPack, TexPrep, GraphicsRecovery, LogRecording, Chat, LogShare, RoomPin, GameLanguage, UiLanguage, Prompts, DeleteLogs, RuneChart, Credits, Leaderboard, MultiplayerRoom };
+enum class Kind { Setting, NxSetting, Cheat, Info, Online, Restart, Update, ModPack, TexPrep, GraphicsRecovery, LogRecording, Chat, LogShare, RoomPin, GameLanguage, UiLanguage, Prompts, DeleteLogs, RuneChart, Credits, Leaderboard, MultiplayerRoom, Gift };
 void SelectPage(Page page);
 const char* NxUiText(const char* ko, const char* en, const char* ja) {
     const char* lang = std::getenv("DCP_UI_LANG");
@@ -191,6 +191,10 @@ static_assert(std::size(board_titles)==std::size(board_help));
 bool HandleSwitchLeaderboard();
 void DrawSwitchLeaderboard(float em);
 void ResetSwitchLeaderboard();
+void OpenGift();
+bool HandleGift();
+void DrawGift(float em);
+void ResetGift();
 void RefreshLocalTrophies(bool force);
 void DrawLocalTrophies(float em, float height);
 int local_trophy_page=0;
@@ -616,6 +620,7 @@ std::vector<RowRef> RowsOf(Page page, const CheatRows& cheats) {
         rows.push_back({Kind::TexPrep, 0});    // PS4NX: big texture preparation last on the tab
 #endif
     } else if (page == Page::Room) {
+        rows.push_back({Kind::Gift, 0}); // PS4NX: item gifting to a Switch party member
         rows.push_back({Kind::Chat, 0});
         for (size_t i = 0; i < ChatLines().size(); ++i) rows.push_back({Kind::Chat, i + 1});
     } else if (page == Page::Mods) {
@@ -833,6 +838,7 @@ std::string Label(const RowRef& row, const CheatRows& cheats) {
 #else
         return dcp::Tr("Online Rankings");
 #endif
+    case Kind::Gift: return NxUiText("아이템 전달", "Give an item", "アイテムを渡す");
     case Kind::Chat:
         if (row.index == kChatOpenRow) return dcp::Tr("Chat");
         if (row.index == 0) return dcp::Tr("Send message");
@@ -908,6 +914,8 @@ std::string Help(const RowRef& row, const CheatRows& cheats) {
     }
     case Kind::RuneChart:
         return dcp::Tr("Press A to see which three runes make which spell. A or B closes it.");
+    case Kind::Gift:
+        return NxUiText("A 버튼으로 같은 방의 스위치 파티원에게 보낼 창고 아이템을 고릅니다. (1단계: 화면 확인용, 아직 보내지 않습니다)", "Press A to pick a storage item for a Switch party member in this room. (Step 1: preview only, nothing is sent yet)", "Aボタンで同じ部屋のSwitchの仲間に渡す倉庫のアイテムを選びます。");
     case Kind::MultiplayerRoom:
         return NxUiText("드래곤즈 크라운 온라인 커뮤니티에서 함께할 동료들을 찾아보세요.", "Find companions in the Dragon\'s Crown online community.", "ドラゴンズクラウンのオンラインコミュニティで仲間を見つけましょう。");
     case Kind::Leaderboard:
@@ -1130,6 +1138,11 @@ void Change(const RowRef& row, int direction, const CheatRows& cheats) {
         break;
     case Kind::RuneChart:
         if (direction == 0) rune_chart_open = true;
+        break;
+    case Kind::Gift:
+#if defined(__SWITCH__) && defined(DCP_SWITCH_OPENGL_ONLY)
+        if (direction == 0) OpenGift();
+#endif
         break;
     case Kind::MultiplayerRoom:
         if (direction == 0) multiplayer_room_open = true;
@@ -1423,6 +1436,7 @@ bool HandleInput(const CheatRows& cheats, const DcpOptions::PageList& pages, int
         return false;
     }
     if (HandleSwitchLeaderboard()) return false;
+    if (HandleGift()) return false;
 #endif
     if (multiplayer_room_open) {
         if (pressed(ImGuiKey_GamepadFaceRight) || pressed(ImGuiKey_GamepadFaceDown) ||
@@ -1561,6 +1575,7 @@ bool IsEnabledChoice(std::span<const DcpOptions::Choice> choices, const std::str
 #if defined(__SWITCH__) && defined(DCP_SWITCH_OPENGL_ONLY)
 #include "dragon_menu.inl"
 #include "switch_leaderboard.inl"
+#include "switch_gift.inl"
 #include "multiplayer_room.inl"
 
 void RefreshLocalTrophies(bool force) {
@@ -1781,6 +1796,7 @@ void DrawRows(const std::vector<RowRef>& rows, int visible, const CheatRows& che
             break;
         case Kind::RuneChart:
         case Kind::MultiplayerRoom:
+        case Kind::Gift:
         case Kind::Credits:
             prompt_if_idle = true;
             lit = selected;
@@ -3368,6 +3384,7 @@ void DrawIllustratedMenu(ImTextureData* texture,const CheatRows& cheats,const Dc
     DrawRuneChart(em);
     DrawCredits(em);
     DrawSwitchLeaderboard(em);
+    DrawGift(em);
     if (multiplayer_room_open) DrawMultiplayerRoom();
 }
 #endif
@@ -3573,6 +3590,7 @@ void Draw(const CheatRows& cheats, const DcpOptions::PageList& pages, int page_i
     DrawCredits(em);
 #if defined(DCP_SWITCH_OPENGL_ONLY)
     DrawSwitchLeaderboard(em);
+    DrawGift(em);
     if (multiplayer_room_open) DrawMultiplayerRoom();
 #endif
 #endif
@@ -3631,6 +3649,7 @@ void Reset() {
     multiplayer_room_open = false;
     transfer_warning_open = false;
     ResetSwitchLeaderboard();
+    ResetGift();
 #endif
     state = {};
     online_page = {};

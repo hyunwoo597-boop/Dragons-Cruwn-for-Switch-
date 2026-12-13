@@ -2207,6 +2207,26 @@ CommsRoom comms_room() {
     return out;
 }
 
+std::vector<GiftPeer> gift_peers() {
+    std::vector<GiftPeer> out;
+    if (!settings().enabled) return out;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g.room) return out;
+    for (const auto& [id, member] : g.members) {
+        if (id == g.me) continue;
+        GiftPeer peer;
+        peer.account = member.account;
+        peer.name = SafeName(member.name);
+        auto it = g.clients.find(member.name);
+        if (it == g.clients.end()) it = g.clients.find(peer.name);
+        const std::string platform = it != g.clients.end() ? it->second.platform : std::string();
+        peer.switch_build = platform == "NSW" || platform == "Switch" || platform == "Nintendo Switch" ||
+                            platform == "NX" || platform == "switch" || platform == "nsw";
+        out.push_back(std::move(peer));
+    }
+    return out;
+}
+
 bool comms_report_open() {
     if (!settings().enabled) return false;
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -2385,3 +2405,19 @@ std::string take_notice() {
 }
 
 } // namespace dcp::online
+
+// PS4NX item gifting: the room's other players for the Options menu (dcpgpu reads C only). Returns how many were written;
+// *in_room is 1 inside a room.
+extern "C" int runtime_gift_peers(char (*names)[48], uint64_t* accounts, int* switch_build, int max, int* in_room) {
+    const std::vector<dcp::online::GiftPeer> peers = dcp::online::gift_peers();
+    if (in_room) *in_room = dcp::online::chat_room().in_room ? 1 : 0;
+    int n = 0;
+    for (const auto& peer : peers) {
+        if (n >= max) break;
+        std::snprintf(names[n], 48, "%s", peer.name.c_str());
+        if (accounts) accounts[n] = peer.account;
+        if (switch_build) switch_build[n] = peer.switch_build ? 1 : 0;
+        ++n;
+    }
+    return n;
+}

@@ -262,6 +262,9 @@ elseif (DCP_SWITCH)
         src/nx/build_tag.c
         src/nx/nx_rumble.c
         launcher/mods_overlay.cpp
+        launcher/gift_items.cpp
+        launcher/fms_sheet.cpp
+        launcher/save_data.cpp
         launcher/online_client.cpp
         launcher/online_settings.cpp
         launcher/online_view.cpp
