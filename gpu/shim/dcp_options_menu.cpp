@@ -124,6 +124,7 @@ DCP_CREDIT_JPG(13)
 #include "qr_encode.h"
 #endif
 #include "mod_packs.h"
+#include "gift_items.h"
 #include "dcp_touchscreen.h"
 #include "voice_chat.h"
 

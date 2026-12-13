@@ -1,6 +1,6 @@
 // PS4NX: item gifting screen (Room tab > 아이템 전달), step 1: pick a Switch party member and a storage item and see
 // it as the receiver will. Sending comes in the next step; nothing here changes a save. Included by dcp_options_menu.cpp.
-#include "gift_items.h"
+// gift_items.h is included at the top of dcp_options_menu.cpp (global namespace).
 
 extern "C" int runtime_gift_peers(char (*names)[48], uint64_t* accounts, int* switch_build, int max, int* in_room);
 
