@@ -1,0 +1,51 @@
+name: Publish verified PS4NX 338
+on:
+  push:
+    branches: ['publish/ps4nx-338']
+    paths: ['.github/workflows/publish-338.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: ps4nx-online-publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Verify and publish the exact device-tested runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          expected=895f7c4fa9477432b9955ed997d43f9322fa005a41baf1b0627fc9d944d55c5c
+          sha=09e54a2f0f227b51bc6626bb4ad5aa940de45f82
+          gh api "repos/$repo/actions/runs/49533602798" | jq -e --arg sha "$sha" '.head_sha == $sha and .status == "completed" and .conclusion == "success"'
+          gh api "repos/$repo/releases/483148749" | jq -e --arg sha "$sha" --arg digest "sha256:$expected" '.target_commitish == $sha and any(.assets[]; .id == 884887847 and .name == "main" and .size == 27248668 and .digest == $digest and .state == "uploaded")'
+          mkdir -p "$RUNNER_TEMP/approved"
+          gh api -H 'Accept: application/octet-stream' "repos/$repo/releases/assets/884887847" > "$RUNNER_TEMP/approved/main"
+          cd "$RUNNER_TEMP/approved"
+          test "$(head -c 4 main)" = NSO0
+          test "$(stat -c %s main)" = 27248668
+          printf '%s  main\n' "$expected" | sha256sum -c -
+          printf 'ps4nx-338\n27248668\n%s\n' "$expected" > version.txt
+          cd "$GITHUB_WORKSPACE"
+          if cmp -s main "$RUNNER_TEMP/approved/main" && cmp -s version.txt "$RUNNER_TEMP/approved/version.txt"; then exit 0; fi
+          test "$(head -n 1 version.txt)" = ps4nx-336
+          test "$(sed -n '2p' version.txt)" = 27248175
+          test "$(sed -n '3p' version.txt)" = e5812db5928c41125243fbbc117b45acc2e72e36c4a0805be76ca0309ca63e4c
+          printf '%s  main\n' e5812db5928c41125243fbbc117b45acc2e72e36c4a0805be76ca0309ca63e4c | sha256sum -c -
+          cp "$RUNNER_TEMP/approved/"{main,version.txt} .
+          git add -- main version.txt
+          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m "Publish device-tested DQP-NX 17.7 online update (ps4nx-338)"
+          git push origin HEAD:main
+          git fetch origin main
+          git show origin/main:version.txt | cmp - version.txt
+          git show origin/main:main | sha256sum | grep -F "$expected"
+          echo 'Verified DQP-NX 17.7 online update published.' >> "$GITHUB_STEP_SUMMARY"
