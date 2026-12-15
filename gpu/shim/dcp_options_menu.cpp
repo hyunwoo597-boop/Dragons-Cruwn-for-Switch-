@@ -2599,7 +2599,16 @@ constexpr CreditLine kCredits[] = {
     {CreditStyle::Heading, "\xEC\x9C\x88\xEB\x8F\x84\xEC\x9A\xB0\xEC\x9A\xA9\x20\xED\x8F\xAC\xED\x8C\x85\xED\x88\xB4\x20\xEC\xA0\x9C\xEC\x9E\x91"}, // 윈도우용 포팅툴 제작
     {CreditStyle::Space, nullptr},
     {CreditStyle::Section, nullptr},
-    {CreditStyle::Name, "\x44\x43\x20\xEB\xB2\xBD\xEB\x8F\x8C\x20\xEB\xA9\x94\xEC\x9D\xB4\xEC\xBB\xA4"}, // DC 벽돌 메이커
+    {CreditStyle::Name, "\x44\x43\x5F\xEB\xB2\xBD\xEB\x8F\x8C\x20\xEB\xA9\x94\xEC\x9D\xB4\xEC\xBB\xA4"}, // DC_벽돌 메이커
+    {CreditStyle::Dot, nullptr},
+    {CreditStyle::Dot, nullptr},
+    {CreditStyle::Dot, nullptr},
+    {CreditStyle::Space, nullptr},
+    {CreditStyle::Space, nullptr},
+    {CreditStyle::Heading, "\xED\x86\xA0\xEB\xA5\xB4\x20\xED\x8F\xAC\xED\x8C\x85\xED\x88\xB4\x20\xEC\xA0\x9C\xEC\x9E\x91"}, // 토르 포팅툴 제작
+    {CreditStyle::Space, nullptr},
+    {CreditStyle::Section, nullptr},
+    {CreditStyle::Name, "\x44\x43\x5F\xEC\x8B\x9C\xEB\x82\x98\xEB\xB8\x8C\xEB\xA1\x9C"}, // DC_시나브로
     {CreditStyle::Dot, nullptr},
     {CreditStyle::Dot, nullptr},
     {CreditStyle::Dot, nullptr},

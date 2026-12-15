@@ -66,7 +66,7 @@ jobs:
           export CCACHE_DIR=$PWD/.ccache CCACHE_BASEDIR=$PWD CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=2G
           export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache
           ccache -z || true
-          build=339 # DQP-NX 17.8 credits device test
+          build=340 # DQP-NX 17.9 credits device test
           printf 'const char ps4nx_build_tag[] = "ps4nx-%s";\n' "$build" > src/nx/build_tag.c
           # the version players see, as src/nx/build_version.h: 3.0 from build 191, one step per build
           if [ "$build" -ge 191 ]; then step=$((build - 191)); ver="$((3 + step / 10)).$((step % 10))"
@@ -134,7 +134,7 @@ jobs:
         id: release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: device-test-17.8-${{ github.run_id }}
+          tag_name: device-test-17.9-${{ github.run_id }}
           draft: true
           name: Dragons Crown Nx ${{ env.DQP_NX_VERSION }}
           target_commitish: ${{ github.sha }}
