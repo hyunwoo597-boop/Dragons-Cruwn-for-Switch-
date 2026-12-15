@@ -260,11 +260,10 @@ elseif (DCP_SWITCH)
         launcher/npc_voice_resources.cpp
         src/nx/nx_crash.cpp
         src/nx/build_tag.c
+        launcher/gift_items.cpp
+        launcher/save_data.cpp
         src/nx/nx_rumble.c
         launcher/mods_overlay.cpp
-        launcher/gift_items.cpp
-        launcher/fms_sheet.cpp
-        launcher/save_data.cpp
         launcher/online_client.cpp
         launcher/online_settings.cpp
         launcher/online_view.cpp

@@ -2034,7 +2034,9 @@ static void watch_handoff(uint64_t scene);
 static void finish_boss_to_story_handoff(uint64_t scene);
 static void finish_canonical_seats(uint64_t party);
 
+static void gift_save_frame(uint64_t scene);
 void GUEST_HOOK_ABI boss_battle_scene_hook(GuestRegs *regs) {
+    gift_save_frame(regs->r15);
     network_menu_return_step();
     const uint64_t scene = regs->r15;
     finish_boss_to_story_handoff(scene);
@@ -2675,6 +2677,8 @@ void boss_battle_set_save_functions(const BossBattleSaveFunctions *functions) {
 
 enum { MANAGER_SAVER = 0xe0, MANAGER_SAVE = 0xe8, SAVER_ACT = 0x5b, SAVER_ERROR = 0x70, SAVER_FAILED = 0x74 };
 
+#include "gift_autosave.inl"
+    
 /* A merged character goes to disk as the Inn's save step sends it: once no save runs, the play data is committed into
  * the save and the save manager's save act runs; its result is read when the act ends. */
 static void drive_campaign_save(uint64_t manager) {
@@ -3883,6 +3887,7 @@ void GUEST_HOOK_ABI boss_battle_results_level_done_hook(GuestRegs *regs) {
 void GUEST_HOOK_ABI boss_battle_save_copy_hook(GuestRegs *regs) {
     if (regs->rdx != BOSS_BATTLE_SAVE_BYTES) return;
     const uint64_t source = boss_battle_campaign_save_source(regs->rsi);
+    gift_save_copy(source);
     if (source != regs->rsi) {
         puts("Boss Battle: save written from the campaign kept before the fight");
         regs->rsi = source;

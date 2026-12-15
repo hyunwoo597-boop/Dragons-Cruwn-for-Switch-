@@ -8,11 +8,6 @@ on:
     paths-ignore: ['installer/tests/**', '**.md', 'android/**', '.github/workflows/android.yml', '.github/workflows/switch-nro.yml', 'server/switch-leaderboard/**', '.github/workflows/publish-97.yml', '.github/workflows/deploy-switch-leaderboard.yml', '.github/workflows/package-source-261.yml']
   workflow_dispatch:
 
-env:
-  # PS4NX: builds moved from the private test repository (last build there: ps4nx-305) to this public one, whose run
-  # numbers start again at 1; the offset keeps the tags and the in-game update versions going up.
-  PS4NX_BUILD_OFFSET: ${{ github.repository == 'hyunwoo597-boop/Dragons-Cruwn-for-Switch-' && 305 || 0 }}
-
 permissions:
   contents: write
 
@@ -28,12 +23,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Inventory hash regression
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Isrc tests/gift_inventory_hash_regression.c -o /tmp/gift_inventory_hash_regression
+          /tmp/gift_inventory_hash_regression
       - run: node --test server/lobby/test/lobby.test.js
   build:
     needs: [lobby-tests]
     outputs:
       release_published: ${{ steps.release.outcome == 'success' }}
-      build: ${{ steps.runtime.outputs.build }}
     runs-on: ubuntu-24.04
     container:
       image: devkitpro/devkita64:latest
@@ -63,15 +61,12 @@ jobs:
           dkp-pacman -Syu --noconfirm || true
           dkp-pacman -S --needed --noconfirm switch-dev switch-sdl2 switch-freetype switch-libpng switch-glad switch-mesa switch-mbedtls switch-zlib switch-bzip2 switch-pkg-config switch-harfbuzz
       - name: Build runtime
-        id: runtime
         run: |
           git config --global --add safe.directory '*'
           export CCACHE_DIR=$PWD/.ccache CCACHE_BASEDIR=$PWD CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=2G
           export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache
           ccache -z || true
-          build=$(( ${{ github.run_number }} + PS4NX_BUILD_OFFSET ))
-          echo "PS4NX_BUILD=$build" >> "$GITHUB_ENV"
-          echo "build=$build" >> "$GITHUB_OUTPUT"
+          build=338 # DQP-NX 17.7 device test
           printf 'const char ps4nx_build_tag[] = "ps4nx-%s";\n' "$build" > src/nx/build_tag.c
           # the version players see, as src/nx/build_version.h: 3.0 from build 191, one step per build
           if [ "$build" -ge 191 ]; then step=$((build - 191)); ver="$((3 + step / 10)).$((step % 10))"
@@ -135,56 +130,15 @@ jobs:
           gzip -9 out/ps4nx_runtime_symbols.elf
           cp installer/ps4nx_installer.elf out/ps4nx_installer_symbols.elf && gzip -9 out/ps4nx_installer_symbols.elf
           ls -la out installer/romfs/runtime
-      # Explicit one-time approval: publish the tested binary with the existing
-      # update-repository credential, independently of private release creation.
-      - name: Verify approved runtime for direct online publication
-        if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Build and publish approved DQP-NX 12.9 online update after release permission failure' && github.run_number == 290 }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(head -c 4 out/main)" = NSO0
-          test "$(stat -c %s out/main)" -gt 1000000
-          test "$DQP_NX_VERSION" = 12.9
-          grep -Fx 'const char ps4nx_build_tag[] = "ps4nx-290";' src/nx/build_tag.c
-          mkdir -p "$RUNNER_TEMP/approved-update"
-          cp out/main "$RUNNER_TEMP/approved-update/main"
-          cd "$RUNNER_TEMP/approved-update"
-          printf 'ps4nx-290\n%s\n%s\n' "$(stat -c %s main)" "$(sha256sum main | cut -d ' ' -f 1)" > version.txt
-      - name: Checkout existing online update repository
-        if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Build and publish approved DQP-NX 12.9 online update after release permission failure' && github.run_number == 290 }}
-        uses: actions/checkout@v4
-        with:
-          repository: hyunwoo597-boop/Dragons-Cruwn-for-Switch-
-          ref: main
-          token: ${{ secrets.PS4NX_UPDATE_TOKEN }}
-          path: approved-online-update
-      - name: Publish approved runtime and manifest atomically
-        if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Build and publish approved DQP-NX 12.9 online update after release permission failure' && github.run_number == 290 }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd approved-online-update
-          if cmp -s main "$RUNNER_TEMP/approved-update/main" && cmp -s version.txt "$RUNNER_TEMP/approved-update/version.txt"; then exit 0; fi
-          test "$(head -n 1 version.txt)" = ps4nx-288
-          test "$(sed -n '2p' version.txt)" = 27024329
-          test "$(sed -n '3p' version.txt)" = b25fe7dabb6f148afc3259e4a5876cceaf2f693c4855fab7191fb90ff23abeb7
-          cp "$RUNNER_TEMP/approved-update/"{main,version.txt} .
-          git add -- main version.txt
-          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m "Publish approved DQP-NX 12.9 online update (ps4nx-290)"
-          git push origin HEAD:main
-          git fetch origin main
-          test "$(git rev-parse origin/main:main)" = "$(git hash-object main)"
-          git show origin/main:version.txt | cmp - version.txt
-          echo 'Approved online update ps4nx-290 published and verified.' >> "$GITHUB_STEP_SUMMARY"
       - name: Release
         id: release
-        continue-on-error: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Build and publish approved DQP-NX 12.9 online update after release permission failure' && github.run_number == 290 }}
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ps4nx-${{ steps.runtime.outputs.build }}
+          tag_name: device-test-17.7-${{ github.run_id }}
+          draft: true
           name: Dragons Crown Nx ${{ env.DQP_NX_VERSION }}
           target_commitish: ${{ github.sha }}
-          prerelease: ${{ github.event.head_commit.message != 'Build Dragons Crown Nx release without on-device diagnostic logs' }}
+          prerelease: true
           body: |
             Dragons Crown Nx _installer.nro: PS4 fPKG -> 설치형 NSP (sdmc:/switch/ 에 넣고 앨범/타이틀 오버라이드로 실행)
             ps4nx_runtime.nro: 기존 SD 폴더 방식용 런타임 (sdmc:/switch/dragons_crown_pro/)
@@ -198,102 +152,3 @@ jobs:
             out/main
             out/main.npdm
             out/DQP-NX_*_main.zip
-
-  windows-porter:
-    name: Build Windows NSP porter
-    needs: [build]
-    if: ${{ needs.build.outputs.release_published == 'true' }}
-    runs-on: windows-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          update: false
-          install: >-
-            git
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-openssl
-            mingw-w64-ucrt-x86_64-zlib
-      - name: Build native x64 converter
-        shell: msys2 {0}
-        run: |
-          bash windows/build.sh
-          mkdir -p windows/dist/assets/runtime
-          cp windows/build/dcp_convert.exe windows/dist/
-          cp -r installer/romfs/prompts installer/romfs/covers installer/romfs/splash windows/dist/assets/
-          cp installer/runtime_nx.ini windows/dist/assets/runtime/nx.ini
-          cp windows/README_KO.txt windows/dist/
-      - name: Bundle matching Switch runtime
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $tag = "ps4nx-${{ needs.build.outputs.build }}"
-          gh release download $tag --repo "$env:GITHUB_REPOSITORY" -p main -p main.npdm -D windows/dist/assets/runtime
-          if ($LASTEXITCODE -ne 0) { throw "Runtime download failed" }
-          $main = [IO.File]::ReadAllBytes("$pwd/windows/dist/assets/runtime/main")
-          if ([Text.Encoding]::ASCII.GetString($main,0,4) -ne "NSO0") { throw "Invalid NSO" }
-          $npdm = [IO.File]::ReadAllBytes("$pwd/windows/dist/assets/runtime/main.npdm")
-          if ([Text.Encoding]::ASCII.GetString($npdm,0,4) -ne "META") { throw "Invalid NPDM" }
-      - name: Build Windows Korean GUI and package
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cmd /c windows\build_gui.cmd
-          if ($LASTEXITCODE -ne 0) { throw "GUI compile failed" }
-          & windows/dist/dcp_convert.exe --version
-          if ($LASTEXITCODE -ne 0) { throw "Converter smoke test failed" }
-          Compress-Archive -Path windows/dist/* -DestinationPath Dragons_Crown_Nx_Windows_Porter.zip
-          gh release upload "ps4nx-${{ needs.build.outputs.build }}" Dragons_Crown_Nx_Windows_Porter.zip --repo "$env:GITHUB_REPOSITORY"
-          if ($LASTEXITCODE -ne 0) { throw "Upload failed" }
-
-  publish-update:
-    name: Publish in-game update
-    needs: [build, lobby-tests]
-    # Online distribution requires a separate explicit user-approved publishing action.
-    if: ${{ false }}
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    steps:
-      - name: Download and verify this build's runtime
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BUILD: ${{ needs.build.outputs.build }}
-        run: |
-          set -euo pipefail
-          tag="ps4nx-$BUILD"
-          gh release download "$tag" -R "$GITHUB_REPOSITORY" -p main -D "$RUNNER_TEMP/update"
-          cd "$RUNNER_TEMP/update"
-          digest=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.assets[] | select(.name == "main") | .digest')
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          echo "${digest#sha256:}  main" | sha256sum -c -
-          test "$(head -c 4 main)" = NSO0
-          printf '%s\n%s\n%s\n' "$tag" "$(stat -c %s main)" "${digest#sha256:}" > version.txt
-      - name: Check publishing credential
-        env:
-          PUBLISH_TOKEN: ${{ secrets.PS4NX_UPDATE_TOKEN }}
-        run: |
-          test -n "$PUBLISH_TOKEN" || { echo "::error::Set PS4NX_UPDATE_TOKEN with Contents write on the public update repository, then rerun failed jobs."; exit 1; }
-      - uses: actions/checkout@v4
-        with:
-          repository: hyunwoo597-boop/Dragons-Cruwn-for-Switch-
-          ref: main
-          token: ${{ secrets.PS4NX_UPDATE_TOKEN }}
-      - name: Publish runtime and manifest in one commit
-        env:
-          BUILD: ${{ needs.build.outputs.build }}
-        run: |
-          set -euo pipefail
-          read -r current < version.txt
-          [[ "$current" =~ ^ps4nx-([0-9]+)$ ]]
-          if (( BASH_REMATCH[1] > BUILD )); then exit 0; fi
-          cp "$RUNNER_TEMP/update/"{main,version.txt} .
-          git add -- main version.txt
-          git diff --cached --quiet && exit 0
-          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m "Publish in-game update ps4nx-$BUILD"
-          git push origin HEAD:main

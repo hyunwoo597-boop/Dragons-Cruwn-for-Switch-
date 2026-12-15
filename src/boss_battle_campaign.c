@@ -37,6 +37,7 @@ static uint64_t play_data_of(uint64_t save) {
     return read_u64(table + 8 * (uint64_t)*(const uint8_t *)(uintptr_t)(save + SAVE_USER));
 }
 
+uint64_t gift_play_data(uint64_t save) {return play_data_of(save);}
 static uint64_t current_save(void) {
     const uint64_t context = atomic_load(&context_in_use);
     return context ? read_u64(context + CONTEXT_SAVE) : 0;

@@ -24,6 +24,8 @@
 #include <chrono>
 #include <memory>
 #include "net/identity.h"
+
+extern "C" int runtime_user_player(int32_t user); // runtime_services.c: local player 1-4 of a logged-in user, else 0
 #include "online_client.h"
 #include "runtime_online_overlay.h"
 #include "comms_bridge.h"
@@ -53,6 +55,21 @@ template <class T> T Rd(const void* p, size_t offset) {
 template <class T> void Wr(void* p, size_t offset, T v) { std::memcpy(static_cast<uint8_t*>(p) + offset, &v, sizeof(v)); }
 
 bool PrimaryUser(int32_t user) { return user == 1; }
+#ifdef __SWITCH__
+// PS4NX: a second (third, fourth) local player who picked up a controller is signed in too, so the game lets the
+// local party go online together (the PS4 asks every local player to be signed in). Its online id is the player's
+// own with "_2" (..."_4") after it, its account the player's with the local player number in the top byte.
+int GuestPlayer(int32_t user) { return user > 1 ? runtime_user_player(user) : 0; }
+std::string GuestName(int player) {
+    std::string name = g_settings.name.substr(0, 14);
+    return name + "_" + char('0' + player);
+}
+uint64_t GuestAccount(int player) { return g_settings.identity.account ^ (uint64_t(player) << 56); }
+#else
+int GuestPlayer(int32_t) { return 0; }
+std::string GuestName(int) { return {}; }
+uint64_t GuestAccount(int) { return 0; }
+#endif
 
 // ---- NpManager ----
 DCP_SYSV int32_t np_ok() { return 0; }
@@ -63,28 +80,33 @@ DCP_SYSV int32_t np_check_callback() {
 }
 DCP_SYSV int32_t np_get_state(int32_t user, int32_t* state) {
     if (!state) return kNpInvalid;
-    *state = PrimaryUser(user) ? kSignedIn : 1;
+    *state = PrimaryUser(user) || GuestPlayer(user) ? kSignedIn : 1;
     return 0;
 }
 // SceNpId: online id (16 characters + terminator + 3 padding), then 16 reserved bytes.
 DCP_SYSV int32_t np_get_np_id(int32_t user, uint8_t* id) {
     if (!id) return kNpInvalid;
-    if (!PrimaryUser(user)) return kNpUserNotFound;
+    const int guest = GuestPlayer(user);
+    if (!PrimaryUser(user) && !guest) return kNpUserNotFound;
+    const std::string name = guest ? GuestName(guest) : g_settings.name;
     std::memset(id, 0, 0x24);
-    std::memcpy(id, g_settings.name.data(), std::min<size_t>(g_settings.name.size(), 16));
+    std::memcpy(id, name.data(), std::min<size_t>(name.size(), 16));
     return 0;
 }
 DCP_SYSV int32_t np_get_online_id(int32_t user, uint8_t* id) {
     if (!id) return kNpInvalid;
-    if (!PrimaryUser(user)) return kNpUserNotFound;
+    const int guest = GuestPlayer(user);
+    if (!PrimaryUser(user) && !guest) return kNpUserNotFound;
+    const std::string name = guest ? GuestName(guest) : g_settings.name;
     std::memset(id, 0, 0x14);
-    std::memcpy(id, g_settings.name.data(), std::min<size_t>(g_settings.name.size(), 16));
+    std::memcpy(id, name.data(), std::min<size_t>(name.size(), 16));
     return 0;
 }
 DCP_SYSV int32_t np_get_account_id(int32_t user, uint64_t* account) {
     if (!account) return kNpInvalid;
-    if (!PrimaryUser(user)) return kNpUserNotFound;
-    *account = g_settings.identity.account;
+    const int guest = GuestPlayer(user);
+    if (!PrimaryUser(user) && !guest) return kNpUserNotFound;
+    *account = guest ? GuestAccount(guest) : g_settings.identity.account;
     return 0;
 }
 DCP_SYSV int32_t np_get_country(int32_t user, char* country) {
@@ -95,9 +117,18 @@ DCP_SYSV int32_t np_get_country(int32_t user, char* country) {
 }
 DCP_SYSV int32_t np_user_of_account(uint64_t account, int32_t* user) {
     if (!user) return kNpInvalid;
-    if (account != g_settings.identity.account) return kNpUserNotFound;
-    *user = 1;
-    return 0;
+    if (account == g_settings.identity.account) {
+        *user = 1;
+        return 0;
+    }
+    for (int player = 2; player <= 4; ++player) {
+        const int32_t guest = 1 + player - 1;
+        if (GuestPlayer(guest) == player && account == GuestAccount(player)) {
+            *user = guest;
+            return 0;
+        }
+    }
+    return kNpUserNotFound;
 }
 // Async requests finish at once with result 0.
 DCP_SYSV int32_t np_poll_async(int32_t request, int32_t* result) {
@@ -444,6 +475,10 @@ extern "C" void runtime_online_social_update(RuntimeOnlineSocial* social, int sh
     }
 }
 
+#ifdef __SWITCH__
+extern "C" int dcp_switch_lobby_picked(void);
+#endif
+
 namespace {
 void SocialUpdate(RuntimeOnlineSocial* social, int shown) {
     const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -460,6 +495,13 @@ void SocialUpdate(RuntimeOnlineSocial* social, int shown) {
         } catch (...) {
         }
         net::apply_environment(g_social_config);
+#ifdef __SWITCH__
+        // PS4NX: the friend list and the public lobby read the lobby the menu picked, like the game link does;
+        // otherwise they would stay on the official lobby while play moved to our own.
+        if (g_social_config.lobby == net::kDefaultLobbyUrl && dcp_switch_lobby_picked())
+            g_social_config.lobby = net::kSwitchLobbyUrl;
+        g_social_config.lobby_visible = true; // no on/off row in the Switch menu: always listed
+#endif
         g_social_config_at = now;
     }
     const net::OnlineConfig& config = g_social_config;
@@ -483,6 +525,9 @@ void SocialUpdate(RuntimeOnlineSocial* social, int shown) {
     FillPlayers(st.incoming, social->incoming, &social->incoming_count);
     FillPlayers(st.outgoing, social->outgoing, &social->outgoing_count);
     social->lobby_visible = config.lobby_visible ? 1 : 0;
+#ifdef __SWITCH__
+    social->lobby_ours = config.lobby == net::kSwitchLobbyUrl ? 1 : 0;
+#endif
     social->lobby_fetched = st.lobby_fetched ? 1 : 0;
     social->lobby_refreshing = g_social->LobbyRefreshing() ? 1 : 0;
     social->lobby_total = int(st.lobby_total);
@@ -568,6 +613,11 @@ extern "C" void runtime_online_configure(const char* settings_file, const char* 
     s.enabled = false;
     s.config = ReadOnlineConfig(settings_file ? settings_file : "");
     net::apply_environment(s.config);
+#ifdef __SWITCH__
+    // PS4NX: the public lobby has no on/off row in the Switch menu, so every signed-in player is listed. Without this
+    // the setting stays at its PC default (off) and the Lobby tab is always empty.
+    s.config.lobby_visible = true;
+#endif
     s.game = net::kOnlineGame;
     if (const char* code = std::getenv("DCP_JOIN_CODE"); code && *code) {
         for (const char* p = code; *p && s.join_code.size() < 8; ++p)

@@ -1,3 +1,4 @@
+#include "party_gift.h"
 // libSceNpMatching2 over the lobby (docs/ONLINE.md). The layouts below are the ones the game's DcNetMatching reads and
 // writes (requests it builds, responses and events its handlers parse); offsets are bytes.
 //   request callback (u16 ctx, u32 request, u16 event, i32 error, void* data, void* arg); opt = {callback @0, arg @8}
@@ -126,6 +127,14 @@ struct Signal {
 enum class Kind { kGame, kInternal, kResume, kUdp, kPresence, kFriends, kBossRooms, kSearch, kCreateJoin, kWorlds, kStory, kBossBattle, kCommsReport,
                   kAppearance, kChat, kLockScan, kNoteScan };
 
+struct JoinLock {
+    uint64_t room=0;
+    int tag=0;
+    std::string proof;
+    bool matches(uint64_t actual,int advertised)const {
+        return room && actual==room && tag>0 && tag==advertised && !proof.empty();
+    }
+};
 struct Pending {
     Kind kind = Kind::kInternal;
     uint32_t request = 0;
@@ -134,6 +143,7 @@ struct Pending {
     uint16_t event = 0;
     int story_step = EARLY_STORY_NO_STEP;
     uint32_t boss_version = 0;
+    JoinLock joined{};
 };
 
 struct State {
@@ -247,6 +257,24 @@ bool CrossplayOn() {
     return !(v && v[0] == '0');
 #endif
 }
+
+#ifdef __SWITCH__
+// PS4NX: which lobby this session signs in to, from the menu's own "Online server" row (nx.ini LOBBY_PICK). The
+// game's crossplay option is not readable on every game-data version, so the server is chosen, never guessed; the
+// default is the official lobby, where the PC and Android players and everyone's existing friends are. A lobby set
+// by hand (dcp.ini or DCP_LOBBY) is never replaced.
+bool SwitchLobbyPicked() {
+    const char* pick = std::getenv("DCP_LOBBY_PICK");
+    return pick && std::strcmp(pick, "switch") == 0;
+}
+const std::string& LobbyUrl(const Settings& s) {
+    static const std::string ours = net::kSwitchLobbyUrl;
+    if (s.config.lobby != net::kDefaultLobbyUrl) return s.config.lobby;
+    return SwitchLobbyPicked() ? ours : s.config.lobby;
+}
+#else
+const std::string& LobbyUrl(const Settings& s) { return s.config.lobby; }
+#endif
 bool PlatformAllowed(const Json& remote) {
     const std::string& platform = remote["platform"].as_string();
 #ifdef __SWITCH__
@@ -292,8 +320,8 @@ int RoomLockTag(const std::string& pin) {
     h &= 0x7fffffff;
     return h ? int(h) : 1;
 }
-int g_room_lock = 0;                   // the lock this player put on the room it opened; 0 = none
-std::string g_room_pin;                // the password of that lock (only while g_room_lock)
+int g_room_lock = 0; // Active room only, survives owner changes.
+std::string g_room_proof;                // the password of that lock (only while g_room_lock)
 std::map<uint64_t, int> g_room_locks;  // room id -> its lock, from the searches seen (0 = open)
 void NoteRoomLocks(const Json& rooms) {
     if (g_room_locks.size() > 512) g_room_locks.clear();
@@ -358,9 +386,9 @@ void AddRoomPinTag(Json& member_bin, const std::string& pin) {
 // True when this owner's room was not opened locked, or the member's tag matches its password. The password is the
 // one the room was opened with: a later change in the menu, or a room this player only took over, locks nobody out.
 bool RoomPinMatches(const Json& member) {
-    const std::string pin = g_room_lock ? g_room_pin : std::string();
-    if (pin.empty()) return true;
-    const std::string want = RoomPinTag(pin);
+    if (!g_room_lock) return true;
+    const auto& want=g_room_proof;
+    if(want.empty())return false;
     for (const Json& pair : member["bin"].items()) {
         if (pair.items().size() != 2 || pair.items()[0].as_int() != kRoomPinAttr) continue;
         std::string got = pair.items()[1].as_string();
@@ -543,7 +571,13 @@ std::vector<net::Endpoint> Candidates(const Signal& s) {
 }
 
 net::Endpoint GameEndpoint(uint16_t member, const Signal& s) {
-    return s.account ? net::signaling_endpoint(s.address, member) : s.address;
+    if (!s.account) return s.address;
+    // PS4NX (PC port 2.0): two members behind one router report the same public endpoint; the game would send both
+    // one player's traffic, so each of them goes through the relay.
+    const bool shared = std::any_of(g.signals.begin(), g.signals.end(), [&](const auto& other) {
+        return other.first != member && other.second.account && other.second.address == s.address;
+    });
+    return net::signaling_endpoint(s.address, member, shared);
 }
 
 // The relay's two ends must not take g_mutex. While the lobby link reconnects, the seat is not ours again until
@@ -591,6 +625,7 @@ void ClearRoom() {
         for (const auto& [member, s] : g.signals) g.socket->forget_peer(s.account);
         g.socket->disable_relay();
     }
+    g_room_lock=0;g_room_proof.clear();
     g.room = 0;
     g.me = g.owner = 0;
     g.members.clear();
@@ -742,7 +777,7 @@ Pending GamePending(Kind kind, const void* opt, uint16_t event) {
 }
 
 // Sends a request for the game; answers it locally with "lobby unreachable" when there is no link.
-uint32_t Issue(Kind kind, const std::string& op, Json body, const void* opt, uint16_t event, bool urgent = false) {
+uint32_t Issue(Kind kind, const std::string& op, Json body, const void* opt, uint16_t event, bool urgent = false, JoinLock joined = {}) {
     Pending p = (opt || kind == Kind::kGame || kind == Kind::kSearch || kind == Kind::kCreateJoin || kind == Kind::kWorlds)
                     ? GamePending(kind, opt, event)
                     : Pending{kind, 0, nullptr, nullptr, event};
@@ -751,6 +786,7 @@ uint32_t Issue(Kind kind, const std::string& op, Json body, const void* opt, uin
         return p.request;
     }
     const uint32_t seq = g.link->request(op, std::move(body), urgent);
+    p.joined=std::move(joined);
     g.pending[seq] = p;
     return p.request;
 }
@@ -1076,6 +1112,13 @@ void OnResponse(const net::LobbyMessage& m) {
         } else if (p.kind == Kind::kCreateJoin) {
             PrivateStates states;
             data = JoinResponse(*block, m.body, states);
+            if(p.event==kEvJoin){
+                int advertised=int(IntAttrOf(m.body["room"]["ints"],kRoomLockAttr,0));
+                g_room_lock=0;g_room_proof.clear();
+                if(p.joined.matches(g.room,advertised)){
+                    g_room_lock=advertised;g_room_proof=p.joined.proof;
+                }
+            }
             const Json& ints = m.body["room"]["ints"];
             g.boss_attr = int(IntAttrOf(ints, BOSS_BATTLE_ROOM_ATTR, BOSS_BATTLE_ROOM_NONE));
             // A Boss Battle room is no story session: each player keeps its own story.
@@ -1207,6 +1250,7 @@ void OnEvent(const net::LobbyMessage& m) {
         const uint16_t from = uint16_t(b["from"].as_int()), to = uint16_t(b["to"].as_int());
         const bool story_guest = early_story_story_room_guest();
         g.owner = to;
+        if(g.me && g.me==to && g_room_lock)g.last_external.clear();
         early_story_session_owner_changed(g.me == g.owner);
         boss_battle_online_owner_changed(g.me == g.owner);
         g.boss_attr = BOSS_BATTLE_ROOM_NONE; // the lobby untags a room when its owner changes
@@ -1562,6 +1606,8 @@ std::string LevelBytes() {
 #endif
 }
 
+std::string g_note_link_url; // PS4NX: which lobby the open note link signed in to
+
 void CloseNoteLink() {
     if (!g_note_link) return;
     net::run_detached([link = std::shared_ptr<net::LobbyLink>(std::move(g_note_link))] { link->stop(); });
@@ -1580,10 +1626,17 @@ void PumpNoteLink(uint64_t now) {
         }
         return;
     }
+    // PS4NX: the game's crossplay option picks the lobby (LobbyUrl). Out of online mode the note link follows it at
+    // once, so turning crossplay off and opening the friend list already shows our own lobby.
+    if (g_note_link && !g_note_link_url.empty() && g_note_link_url != LobbyUrl(settings())) {
+        std::printf("Online: note link closed (the lobby changed to %s)\n", LobbyUrl(settings()).c_str());
+        CloseNoteLink();
+    }
     if (!g_note_link) {
         if (now < g_note_link_retry) return;
         net::LobbyLink::Options options;
-        options.url = settings().config.lobby;
+        options.url = LobbyUrl(settings());
+        g_note_link_url = options.url;
         options.hello = [] { return net::hello_body(settings().identity, settings().name, settings().game, true); };
         g_note_link = std::make_unique<net::LobbyLink>(std::move(options));
         g_note_link->start();
@@ -1725,13 +1778,14 @@ DCP_SYSV int32_t m2_context_start(uint16_t context, uint64_t timeout) {
     g.relay_capable = false;
     g.story_capable = false;
     net::LobbyLink::Options options;
-    options.url = s.config.lobby;
+    const std::string lobby_url = LobbyUrl(s);
+    options.url = lobby_url;
     options.hello = HelloBody;
     g.link = std::make_unique<net::LobbyLink>(std::move(options));
     g.link->set_binary_sink(ReceiveRelayFrame);
     SetRelayEnds(g.link.get(), g.socket);
     g.link->start();
-    std::printf("Matching2: going online through %s\n", s.config.lobby.c_str());
+    std::printf("Matching2: going online through %s\n", lobby_url.c_str());
     return 0;
 }
 
@@ -1820,7 +1874,8 @@ DCP_SYSV int32_t m2_create_join_room(uint16_t context, const uint8_t* request, c
     Json ints = IntAttrs(Rd<const uint8_t*>(request, 0x70), Rd<uint64_t>(request, 0x78));
     if (story_room) AddStoryAttr(ints, early_story_room_attr_value(own_step));
     if (boss_attr != BOSS_BATTLE_ROOM_NONE) AddIntAttr(ints, BOSS_BATTLE_ROOM_ATTR, boss_attr);
-    g_room_pin = RoomPin();
+    const auto g_room_pin = RoomPin();
+    g_room_proof=g_room_pin.empty()?std::string{}:RoomPinTag(g_room_pin);
     g_room_lock = g_room_pin.empty() ? 0 : RoomLockTag(g_room_pin);
     if (g_room_lock) {
         AddIntAttr(ints, kRoomLockAttr, g_room_lock);
@@ -1871,7 +1926,7 @@ DCP_SYSV int32_t m2_join_room(uint16_t context, const uint8_t* request, const vo
     }
     std::lock_guard<std::mutex> lock(g_mutex);
     g_room_lock = 0;
-    g_room_pin.clear();
+    g_room_proof.clear();
     Json body = Json::Object();
     body.set("room", net::u64_text(Rd<uint64_t>(request, 0)));
     if (boss_battle_online_search_wanted()) {
@@ -1884,7 +1939,8 @@ DCP_SYSV int32_t m2_join_room(uint16_t context, const uint8_t* request, const vo
     if (member_bin.size()) body.set("member_bin", std::move(member_bin));
     g.story_room_hosted = g.clear_story_attr = false;
     g.story_sent = EARLY_STORY_NO_STEP;
-    const uint32_t r = Issue(Kind::kCreateJoin, "room.join", std::move(body), opt, kEvJoin);
+    const uint32_t r = Issue(Kind::kCreateJoin, "room.join", std::move(body), opt, kEvJoin,false,
+        JoinLock{room_id,pin.empty()?0:RoomLockTag(pin),pin.empty()?std::string{}:RoomPinTag(pin)});
     if (id) *id = r;
     return 0;
 }
@@ -2207,6 +2263,76 @@ CommsRoom comms_room() {
     return out;
 }
 
+net::Json gift_sync(net::Json action){
+    std::shared_ptr<net::PeerSocket> sock;
+    const char* reason=nullptr;int members=0;
+    uint64_t room=0,self=0,peer=0,cur_room=0;
+    std::string name;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        members=int(g.members.size());
+        cur_room=g.room;
+        if(!GameLinkUp())reason="offline";
+        else if(!g.room)reason="noroom";
+        else if(!g.members.count(g.me)||!g.members.count(g.owner))reason="migrating";
+        else if(!g_room_lock||g_room_proof.empty())reason="unlocked";
+        else if(members!=2)reason="members";
+        else if(g.boss_attr!=BOSS_BATTLE_ROOM_NONE)reason="boss";
+        else{
+            self=settings().identity.account;
+            if(g.members.at(g.me).account==self)for(const auto& [id,m]:g.members)if(id!=g.me){
+                room=g.room;sock=g.socket;peer=m.account;name=SafeName(m.name);
+            }
+        }
+    }
+    // The gold keyboard applet suspends the typing side and the
+    // lobby drops them, so members transiently falls to 1. Remember
+    // the last eligible context and keep driving the trade session
+    // with it during that window; the session itself decides (from
+    // the peer's code-25 typing announcement / grace) whether to
+    // show "상대 골드 입력 중" or give up. A third member joining
+    // (members>2), leaving the room, or going offline is a real
+    // party change and is never masked.
+    static std::shared_ptr<net::PeerSocket> keep_sock;
+    static uint64_t keep_room=0,keep_self=0,keep_peer=0;
+    static std::string keep_name;
+    const bool transient=reason&&(std::string(reason)=="members"||
+                                  std::string(reason)=="migrating")&&
+                         members<2&&keep_sock&&keep_room==cur_room&&cur_room;
+    if(!reason&&sock&&peer){
+        keep_sock=sock;keep_room=room;keep_self=self;keep_peer=peer;keep_name=name;
+    }else if(transient){
+        sock=keep_sock;room=keep_room;self=keep_self;peer=keep_peer;name=keep_name;
+    }
+    if(action["action"].as_string()=="probe"){
+        net::Json result;
+        if(!reason && (!self||!peer||peer==self||!sock))reason="identity";
+        result.set("state",std::string(reason?reason:"eligible"));
+        result.set("room",std::to_string(room));result.set("peer",std::to_string(peer));
+        result.set("members",members);return result;
+    }
+    // While the party is not exactly two, proposals may be edited
+    // but 확인 (which leads to recording) must wait for eligibility.
+    if(reason&&action["action"].as_string()=="trade_confirm")
+        action.set("action","");
+#ifdef __SWITCH__
+    auto result=party_step(sock,room,self,peer,name,action);
+#else
+    net::Json result; // the gift exchange is built for the Switch only
+    result.set("state",std::string("disabled"));
+#endif
+    if(!reason && (!self||!peer||peer==self))reason="identity";
+    if(reason){
+        // Typing/grace state from the session wins over the raw
+        // member-count warning; anything else reports as before.
+        std::string st=result["state"].as_string();
+        if(!(transient&&(st=="typing"||st=="ready")))
+            result.set("state",std::string(reason));
+        result.set("members",members);
+    }
+    return result;
+}
+
 std::vector<GiftPeer> gift_peers() {
     std::vector<GiftPeer> out;
     if (!settings().enabled) return out;
@@ -2421,3 +2547,8 @@ extern "C" int runtime_gift_peers(char (*names)[48], uint64_t* accounts, int* sw
     }
     return n;
 }
+
+#ifdef __SWITCH__
+// PS4NX: the settings menu's own lobby link (runtime_online.cpp) picks its lobby the same way the game link does.
+extern "C" int dcp_switch_lobby_picked(void) { return dcp::online::SwitchLobbyPicked() ? 1 : 0; }
+#endif

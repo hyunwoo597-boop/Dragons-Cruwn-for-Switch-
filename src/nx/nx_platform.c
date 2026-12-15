@@ -855,3 +855,11 @@ int nx_npad_present(int index) {
     if (index == 0) style |= hidGetNpadStyleSet(HidNpadIdType_Handheld);
     return style != 0;
 }
+
+void nx_platform_error_dialog(const char *message, const char *details) {
+    printf("Error dialog: %s\n%s\n", message ? message : "", details ? details : "");
+    fflush(stdout);
+    ErrorSystemConfig c;
+    if (R_FAILED(errorSystemCreate(&c, message ? message : "", details ? details : ""))) return;
+    errorSystemShow(&c);
+}

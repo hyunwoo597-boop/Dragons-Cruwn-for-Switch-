@@ -117,13 +117,6 @@ struct CommsRoom {
     std::vector<CommsPeer> peers;
 };
 CommsRoom comms_room();
-// PS4NX item gifting: the other players of this room, and whether each runs the Switch build (only those can receive).
-struct GiftPeer {
-    uint64_t account = 0;
-    std::string name;
-    bool switch_build = false;
-};
-std::vector<GiftPeer> gift_peers();
 // The lobby link can take a report now; comms_report_send puts the counts (index = message id) on it.
 bool comms_report_open();
 bool comms_report_send(const std::array<uint64_t, 8>& counts);
@@ -151,6 +144,13 @@ struct ChatRoom {
     std::vector<std::string> names;
 };
 ChatRoom chat_room();
+// PS4NX party gift: the room's other players (account, name, and whether they play on a Switch).
+struct GiftPeer {
+    uint64_t account = 0;
+    std::string name;
+    bool switch_build = false;
+};
+std::vector<GiftPeer> gift_peers();
 bool chat_send(const std::string& text);
 // PS4NX: a note to an online friend (their account id), read by a Switch friend within about 20 seconds.
 bool note_send(const std::string& account, const std::string& name, const std::string& text);

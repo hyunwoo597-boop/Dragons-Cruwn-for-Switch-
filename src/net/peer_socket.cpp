@@ -26,7 +26,7 @@ namespace {
 
 // Datagram: 'D' 'N' version type, u32 destination link tag, u32 source link tag (little endian), then the body.
 constexpr uint8_t kVersion = 1;
-enum : uint8_t { kHello = 1, kHelloAck = 2, kData = 3, kAck = 4, kPing = 5, kPong = 6, kClose = 7, kPunch = 8, kComms = 9, kVoice = 10 };
+enum : uint8_t { kHello = 1, kHelloAck = 2, kData = 3, kAck = 4, kPing = 5, kPong = 6, kClose = 7, kPunch = 8, kComms = 9, kVoice = 10, kGift = 11 };
 enum : uint8_t { kFirst = 1, kLast = 2 };
 constexpr size_t kHeader = 12;
 constexpr size_t kHelloSize = kHeader + 20 + 16; // accounts, nonce, MAC
@@ -268,6 +268,7 @@ void PeerSocket::simulated_tick() {
 
 void PeerSocket::set_room(const RoomKey& key, uint64_t self_account) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if(key!=room_key_ || self_!=self_account){gift_peer_=0;gifts_.clear();}
     room_key_ = key;
     self_ = self_account;
 }
@@ -290,6 +291,7 @@ void PeerSocket::set_peer(uint64_t account, std::vector<Endpoint> candidates, ui
 
 void PeerSocket::forget_peer(uint64_t account) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if(account==gift_peer_){gift_peer_=0;gifts_.clear();}
     peers_.erase(account);
     relay_members_.erase(account);
 }
@@ -590,6 +592,24 @@ bool PeerSocket::send_comms(uint64_t account, const uint8_t* body, size_t size) 
     return true;
 }
 
+bool PeerSocket::gift_io(uint64_t peer,const GiftBody* send,std::vector<GiftBody>& incoming){
+    std::lock_guard<std::mutex> lock(mutex_);
+    if(peer!=gift_peer_){gift_peer_=peer;gifts_.clear();}
+    Link* link=peer?ByAccount(peer):nullptr;
+    if(!link || link->state!=LinkState::kConnected || !peers_.count(peer) || !self_ ||
+       peer==self_ || room_key_==RoomKey{}){gifts_.clear();gift_peer_=0;return false;}
+    if(send){
+        uint8_t data[kHeader+16+sizeof(GiftBody)+32]{};
+        Header(data,kGift,link->peer_tag,link->tag);
+        Put64(data+kHeader,self_);Put64(data+kHeader+8,peer);
+        std::memcpy(data+kHeader+16,send->data(),send->size());
+        auto mac=hmac_sha256(room_key_.data(),room_key_.size(),data,sizeof(data)-32);
+        std::memcpy(data+sizeof(data)-32,mac.data(),32);
+        SendRaw(link->addr,data,sizeof(data));
+    }
+    incoming.clear(); incoming.swap(gifts_);return true;
+}
+
 int PeerSocket::send_voice(const uint8_t* body, size_t size) {
     if (!body || !size || size > kMaxVoiceBody) return 0;
     uint8_t packet[kHeader + kMaxVoiceBody];
@@ -831,8 +851,16 @@ void PeerSocket::Receive(const uint8_t* data, size_t size, const Endpoint& from,
         if (stun_state_ == StunState::kRunning && stun::parse_response(data, size, stun_id_, mapped)) {
             stun_state_ = StunState::kDone;
             stun_mapped_ = mapped;
+            stun_server_ = from;
+            stun_next_ms_ = now + uint64_t(options_.stun_refresh_ms);
             std::printf("P2P: STUN: public endpoint %s (local port %u, server %s)\n", endpoint_text(mapped).c_str(), port_,
                         endpoint_text(from).c_str());
+        } else if (stun_state_ == StunState::kDone && from == stun_server_ &&
+                   stun::parse_response(data, size, stun_id_, mapped) && mapped != stun_mapped_) {
+            // PS4NX: a refresh answer; the lobby is told the new endpoint by ReportEndpoint.
+            std::printf("P2P: STUN: public endpoint changed from %s to %s\n", endpoint_text(stun_mapped_).c_str(),
+                        endpoint_text(mapped).c_str());
+            stun_mapped_ = mapped;
         }
         return;
     }
@@ -842,6 +870,16 @@ void PeerSocket::Receive(const uint8_t* data, size_t size, const Endpoint& from,
     if (type == kPunch) return;
     Link* link = ByTag(Get32(data + 4));
     if (!link || link->state != LinkState::kConnected || link->peer_tag != Get32(data + 8)) return;
+    if(type==kGift){
+        if(!gift_peer_ || link->account!=gift_peer_ || !peers_.count(gift_peer_) ||
+           size!=kHeader+16+sizeof(GiftBody)+32 || gifts_.size()>=12 ||
+           (!(from==link->addr) && !FromRelayOf(*link,from)) ||
+           Get64(data+kHeader)!=gift_peer_ || Get64(data+kHeader+8)!=self_)return;
+        auto mac=hmac_sha256(room_key_.data(),room_key_.size(),data,size-32);
+        if(!SameBytes(mac.data(),data+size-32,32))return;
+        GiftBody body{};std::memcpy(body.data(),data+kHeader+16,body.size());
+        gifts_.push_back(body);return;
+    }
     const uint64_t silent_ms = now - link->last_rx_ms;
     link->last_rx_ms = now;
     if (silent_ms >= std::max<uint64_t>(link->rto_ms, 500)) Expedite(*link, false);
@@ -1126,6 +1164,17 @@ void PeerSocket::Timers(uint64_t now) {
 }
 
 void PeerSocket::StunStep(uint64_t now) {
+    // PS4NX (PC port 2.0): ask the same server again now and then, so the router keeps the mapping peers were given open
+    // for players who join later.
+    if (stun_state_ == StunState::kDone && stun_server_.valid() && options_.stun_refresh_ms > 0) {
+        if (now < stun_next_ms_) return;
+        stun_next_ms_ = now + uint64_t(options_.stun_refresh_ms);
+        random_bytes(stun_id_.data(), stun_id_.size());
+        uint8_t request[stun::kRequestSize];
+        stun::make_request(stun_id_, request);
+        SendRaw(stun_server_, request, sizeof(request));
+        return;
+    }
     if (stun_state_ != StunState::kRunning || !stun_resolved_) return;
     if (stun_index_ >= stun_addresses_.size()) {
         stun_state_ = StunState::kFailed;

@@ -2,6 +2,7 @@
 #include "dcp_options_ui.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cctype>
 #include <cmath>
@@ -125,6 +126,9 @@ DCP_CREDIT_JPG(13)
 #endif
 #include "mod_packs.h"
 #include "gift_items.h"
+#include "trade_core.h"
+#include "party_gift.h"
+#include "gift_autosave.h"
 #include "dcp_touchscreen.h"
 #include "voice_chat.h"
 
@@ -172,7 +176,7 @@ struct PadChord {
 };
 std::map<uint32_t, PadChord> pad_chords;
 
-enum class Kind { Setting, NxSetting, Cheat, Info, Online, Restart, Update, ModPack, TexPrep, GraphicsRecovery, LogRecording, Chat, LogShare, RoomPin, GameLanguage, UiLanguage, Prompts, DeleteLogs, RuneChart, Credits, Leaderboard, MultiplayerRoom, Gift };
+enum class Kind { Setting, NxSetting, Cheat, Info, Online, Restart, Update, ModPack, TexPrep, GraphicsRecovery, LogRecording, Chat, LogShare, RoomPin, GameLanguage, UiLanguage, Prompts, DeleteLogs, RuneChart, Credits, Leaderboard, MultiplayerRoom, Gift, Manual };
 void SelectPage(Page page);
 const char* NxUiText(const char* ko, const char* en, const char* ja) {
     const char* lang = std::getenv("DCP_UI_LANG");
@@ -182,13 +186,98 @@ const char* NxUiText(const char* ko, const char* en, const char* ja) {
 }
 #if defined(__SWITCH__) && defined(DCP_SWITCH_OPENGL_ONLY)
 void OpenSwitchLeaderboard(int category);
-constexpr const char* board_titles[] = {"보스 배틀 순위","20보스 연속전 순위","캐릭터 순위","전투 기록 순위","트로피 순위","나의 기록","순위표 참여"};
+constexpr const char* board_titles[] = {"보스 배틀 순위","20보스 연속전 순위","캐릭터 순위","전투 기록 순위","트로피 순위","나의 기록","순위표 등록"};
 constexpr const char* board_help[] = {
     "보스별 최단 클리어 시간을 확인합니다.", "20보스 연속전의 최단 클리어 시간을 확인합니다.",
     "한 캐릭터로 처치한 보스 종류 수를 비교합니다.", "보스 배틀 누적 승리 수를 비교합니다.", "획득한 트로피와 순위를 확인합니다.",
-    "내가 달성한 기록을 확인합니다.", "온라인 순위표에 내 기록을 등록할 수 있도록 설정합니다."
+    "내가 달성한 기록을 확인합니다.", "A 버튼으로 내 기록 전체를 온라인 순위표에 등록합니다."
 };
 static_assert(std::size(board_titles)==std::size(board_help));
+#ifdef __SWITCH__
+// PS4NX: the Help tab, the settings manual (Korean) one item a row: name, value or button, one or two lines of help.
+struct ManualItem { const char* label; const char* value; const char* help; const char* detail; const char* where; };
+int manual_open = -1; // PS4NX: the Help item whose page is on screen, -1 none
+constexpr ManualItem kManual[] = {
+    {"[사용법] 설정 메뉴 열기", "L3 + R3", "게임 중 L 스틱과 R 스틱을 같이 누르면 설정 메뉴가 열립니다. B로 닫습니다.",
+     "설정 메뉴는 게임 중 언제든 L 스틱과 R 스틱을 동시에 눌러(L3 + R3) 엽니다.\n\n메뉴가 열려 있는 동안 게임은 입력을 받지 않습니다. B 버튼으로 닫으면 하던 곳으로 돌아갑니다.\n\n대부분의 설정은 SD카드의 nx.ini에 바로 저장되므로, 따로 저장 버튼을 누를 필요가 없습니다.", "L3 + R3 (게임 중 어디서나)"},
+    {"[사용법] 탭 이동", "L / R", "위쪽 탭을 옮깁니다. 설정 탭 안의 하위 탭은 십자키 좌우로 옮깁니다.",
+     "L / R 버튼으로 위쪽 탭을 옮깁니다. 순서는 온라인 → 순위표 → 트로피 → 친구 → 공개 로비 → 설정 → 시스템 → 도움말입니다.\n\n설정 탭 안에는 그래픽 · 조작 · 게임플레이 · 모드 하위 탭이 있고, 십자키 좌우로 옮깁니다.\n\n십자키 위아래로 항목을 고르고 A로 선택하거나 값을 바꿉니다. 친구와 모드 항목에서는 X가 삭제입니다.", "설정 메뉴 전체 (L / R: 위쪽 탭, 십자키 좌우: 설정 하위 탭)"},
+    {"[사용법] (재시작) 표시", "", "(재시작)이 붙은 설정은 시스템 탭의 게임 재시작 후에 적용됩니다.",
+     "항목 옆에 (재시작)이 붙은 설정은 값을 바꿔도 바로 적용되지 않습니다.\n\n시스템 탭의 '게임 재시작'을 누르면 게임이 다시 켜지면서 적용됩니다. 이때 마지막 저장 이후의 진행은 사라지므로, 먼저 저장하고 재시작하세요.\n\n(재시작) 표시가 없는 설정은 바꾸는 즉시 적용됩니다.", "시스템 탭 › 게임 재시작"},
+    {"[그래픽] 해상도", "720p / 1080p", "기본은 720p입니다. 1080p는 더 선명하지만 느려집니다.",
+     "게임 화면을 그리는 해상도입니다. 720p가 기본입니다.\n\n1080p는 글자와 그림이 더 선명해지지만, 스위치에서는 화면이 느려지거나 버벅일 수 있습니다. 독 모드에서 TV로 할 때만 시험해 보는 것을 추천합니다.\n\n바꾼 뒤 게임을 재시작해야 적용됩니다.", "설정 탭 › 그래픽 › 해상도"},
+    {"[그래픽] 큰 텍스처", "최적화 / 원본", "최적화는 큰 그림을 절반 해상도로 써서 멈춤과 그림 누락을 줄입니다.",
+     "캐릭터와 스테이지에 쓰이는 4096픽셀짜리 큰 그림을 어떻게 다룰지 정합니다.\n\n최적화(기본): 큰 그림을 절반 해상도로 써서 그래픽 메모리를 4분의 1로 줄입니다. 오래 플레이할 때 멈춤이나 그림이 사라지는 현상이 크게 줄어듭니다. 화질 차이는 거의 느껴지지 않습니다.\n\n원본: 원래 크기 그대로 씁니다. 메모리가 부족해지면 멈출 수 있습니다.\n\n재시작 후 적용됩니다.", "설정 탭 › 그래픽 › 큰 텍스처"},
+    {"[조작] 버튼 아이콘", "스위치 / PS", "게임 화면에 나오는 버튼 그림을 고릅니다.",
+     "게임 안에 나오는 버튼 그림을 고릅니다.\n\n스위치: A B X Y 그림으로 나옵니다.\n플레이스테이션: × ○ □ △ 그림으로 나옵니다.\n\n버튼 그림만 바뀌고 실제 버튼 동작은 바뀌지 않습니다. 재시작 후 적용됩니다.", "설정 탭 › 조작 › 버튼 아이콘"},
+    {"[조작] 일본식 메뉴 버튼", "켬 / 끔", "메뉴의 확인과 취소 버튼을 바꿉니다. 전투 조작은 그대로입니다.",
+     "메뉴에서 확인 버튼과 취소 버튼을 서로 바꿉니다. 일본판 PS4와 같은 배치입니다.\n\n전투 중 조작은 바뀌지 않고, 메뉴에서만 바뀝니다.\n\n재시작 후 적용됩니다.", "설정 탭 › 조작 › 일본식 메뉴 버튼"},
+    {"[조작] 컨트롤러 진동", "켬 / 끔", "컨트롤러 진동을 켜거나 끕니다.",
+     "컨트롤러 진동을 켜거나 끕니다.\n\n공격을 맞거나 큰 기술을 쓸 때 진동이 옵니다. 끄면 배터리를 조금 아낄 수 있습니다.\n\n바로 적용됩니다.", "설정 탭 › 조작 › 컨트롤러 진동"},
+    {"[조작] 버튼 배치", "", "스위치 버튼을 PS4의 × ○ □ △ 중 어느 동작에 쓸지 정합니다.",
+     "스위치 버튼을 PS4의 × ○ □ △ 중 어느 동작에 쓸지 정합니다.\n\n기본: 스위치 배치 그대로 씁니다.\nA/B 바꾸기: A와 B의 동작을 서로 바꿉니다.\nA/B + X/Y 바꾸기: A와 B, X와 Y를 모두 바꿉니다.\n\n바로 적용되니 직접 눌러 보면서 편한 쪽을 고르세요.", "설정 탭 › 조작 › 버튼 배치"},
+    {"[조작] 터치 포인터", "켬 / 끔", "켜면 화면을 터치한 곳으로 래니의 포인터가 바로 갑니다.",
+     "화면 터치로 래니(도둑)의 포인터를 움직이는 방식을 정합니다. 보물 상자와 문을 열 때 쓰는 포인터입니다.\n\n켬: 화면을 터치한 곳으로 포인터가 바로 이동합니다.\n끔: 화면을 끌면 PS4 터치패드처럼 조금씩 움직입니다.\n\n휴대 모드에서만 터치를 쓸 수 있습니다. 바로 적용됩니다.", "설정 탭 › 조작 › 터치 포인터"},
+    {"[조작] 채팅&대화 버튼", "", "음성 채팅 중 누르고 있으면 말하는 버튼을 정합니다.",
+     "음성 채팅이 켜져 있을 때, 누르고 있는 동안 내 목소리가 전달되는 버튼을 고릅니다.\n\nZL / L 스틱 누르기 / R 스틱 누르기 / - 버튼 중에서 고릅니다.\n\n이 버튼을 누르고 있는 동안에는 게임에 입력되지 않으므로, 게임에서 자주 쓰지 않는 버튼을 고르세요.", "설정 탭 › 조작 › 채팅&대화 버튼"},
+    {"[게임플레이] 음성 채팅", "켬 / 끔", "마이크로 같은 방의 스위치 사용자와 대화합니다. PC에는 들리지 않습니다.",
+     "USB-C나 이어폰 단자에 꽂은 마이크로, 같은 온라인 방의 스위치 사용자와 목소리로 대화합니다.\n\n말할 때는 '채팅&대화 버튼'을 누르고 있으면 됩니다.\n\nPC와 안드로이드 사용자에게는 들리지 않고, 스위치끼리만 됩니다. 바로 적용됩니다.", "설정 탭 › 게임플레이 › 음성 채팅"},
+    {"[게임플레이] 채팅", "켬 / 끔", "같은 방 플레이어와 문자로 대화합니다. ZL로 입력합니다.",
+     "같은 온라인 방의 플레이어와 글자로 대화합니다. PC·안드로이드 사용자와도 됩니다.\n\n음성 채팅이 꺼져 있을 때 ZL을 한 번 누르면 메시지 입력창이 열리고, ZL을 빠르게 두 번 누르면 채팅 창이 열립니다.\n\n받은 메시지는 게임 화면과 보낸 사람 머리 위에 잠시 표시됩니다. 끄면 채팅을 전혀 쓰지 않습니다.", "설정 탭 › 게임플레이 › 채팅"},
+    {"[게임플레이] 갤러리 열기", "켬 / 끔", "세이브를 바꾸지 않고 갤러리를 모두 엽니다.",
+     "갤러리의 그림과 내용을 모두 볼 수 있게 엽니다.\n\n세이브 기록은 바꾸지 않습니다. 이 설정을 끄면 원래 열었던 만큼만 다시 보입니다.\n\n재시작 후 적용됩니다.", "설정 탭 › 게임플레이 › 갤러리 열기"},
+    {"[게임플레이] 보스 배틀 켜기", "켬 / 끔", "여관 메뉴에 보스 배틀을 추가합니다. 온라인에서는 방장만 켜면 됩니다.",
+     "용의 휴식처 여관 메뉴의 '모험자 보고' 다음에 보스 배틀을 추가합니다. 원하는 보스와 바로 싸울 수 있습니다.\n\n보스 배틀의 전투는 캠페인 진행에 영향을 주지 않습니다.\n\n온라인에서는 방장만 켜면 됩니다. 여관 메뉴를 다음에 열 때부터 적용됩니다.", "설정 탭 › 게임플레이 › 보스 배틀 켜기"},
+    {"[게임플레이] 혼돈의 미궁 열기", "켬 / 끔", "마구간이 열리면 바로 혼돈의 미궁을 엽니다.",
+     "마구간이 열리면 혼돈의 미궁을 바로 열어 줍니다.\n\n원래는 스토리를 더 진행해야 열리는 곳입니다. 층, 보상, 진행 방식은 게임 그대로입니다.\n\n재시작 후 적용됩니다.", "설정 탭 › 게임플레이 › 혼돈의 미궁 열기"},
+    {"[게임플레이] 얼티밋 + 신기루의 탑", "켬 / 끔", "신전에서 얼티밋 난이도를 고를 수 있습니다. 끄기 전에 노멀로 되돌리세요.",
+     "마구간이 열리면 신전에서 난이도를 얼티밋으로 바꿀 수 있게 합니다. 얼티밋에서는 마구간에서 신기루의 탑으로 갈 수 있습니다.\n\n클리어 기록은 바뀌지 않습니다.\n\n주의: 캐릭터가 얼티밋 상태에서 이 설정을 끄면 얼티밋에 그대로 남습니다. 끄기 전에 신전에서 노멀로 되돌려 두세요. 재시작 후 적용됩니다.", "설정 탭 › 게임플레이 › 얼티밋 + 신기루의 탑 열기"},
+    {"[게임플레이] 룬 마법 조합", "A", "룬 3개로 어떤 마법이 되는지 표를 봅니다.",
+     "A를 누르면 룬 마법 조합표가 화면에 나옵니다.\n\n바닥이나 벽에 새겨진 룬 2개와 내가 가진 룬 1개를 합쳐 3개를 고르면 마법이 발동합니다. 표에서 어떤 조합이 어떤 마법인지 볼 수 있습니다.\n\nA나 B로 닫습니다.", "설정 탭 › 게임플레이 › 룬 마법 조합"},
+    {"[게임플레이] 세이브 넣기·가져오기", "A", "QR 코드를 휴대폰으로 찍어 세이브를 받거나 넣습니다. 넣은 뒤 재시작하세요.",
+     "휴대폰으로 세이브 파일을 넣거나 가져옵니다.\n\nA를 누르고 화면의 QR 코드를 같은 와이파이에 연결된 휴대폰 카메라로 찍으세요.\n\n가져오기: 열린 페이지의 위쪽 버튼으로 스위치의 세이브를 zip 하나로 받습니다.\n넣기: 세이브 파일(여러 개나 zip도 가능)을 보내면 세이브 폴더에 바로 들어갑니다. 원래 세이브는 백업으로 남습니다.\n\n넣은 뒤에는 게임을 재시작하세요. 다시 A를 누르거나 메뉴를 닫으면 멈춥니다.", "설정 탭 › 게임플레이 › 휴대폰으로 세이브 넣기·가져오기"},
+    {"[모드] 휴대폰에서 모드 받기", "A", "QR 코드를 휴대폰으로 찍고 모드 zip이나 .ftx/.mbs 파일을 보냅니다.",
+     "휴대폰에 있는 모드 파일을 스위치로 바로 받습니다.\n\nA를 누르고 화면의 QR 코드를 같은 와이파이에 연결된 휴대폰으로 찍으세요. 열린 페이지에서 모드 zip이나 .ftx/.mbs 파일을 고르면 모드 폴더에 들어갑니다.\n\n받은 뒤 게임을 재시작하고, 시스템 탭의 '큰 텍스처 미리 준비'를 다시 실행하세요. 다시 A를 누르거나 메뉴를 닫으면 멈춥니다.", "설정 탭 › 모드 › 휴대폰에서 모드 받기"},
+    {"[모드] 모드 켜기·삭제", "A / X 두 번", "A는 켜기/끄기, X 두 번은 삭제입니다. 재시작 후 적용됩니다.",
+     "모드 탭에는 설치된 모드가 하나씩 줄로 나옵니다.\n\nA: 모드를 켜거나 끕니다.\nX 두 번: 모드를 SD카드에서 삭제합니다.\n\n설명칸에 모드의 파일 개수가 나옵니다. 켜고 끄거나 삭제한 뒤에는 게임을 재시작해야 적용됩니다.\n\n모드 폴더 위치: switch/ps4nx/CUSA10209/mods/", "설정 탭 › 모드 › (모드 이름 줄)"},
+    {"[시스템] 업데이트 확인", "A", "최신 버전을 받아 설치합니다. 설치 후 A로 재시작합니다.",
+     "인터넷에서 최신 버전을 받아 설치합니다.\n\nA를 누르면 새 버전이 있는지 확인하고 내려받습니다. 설치가 끝나면 A를 한 번 더 눌러 재시작하세요.\n\n설명칸에 지금 설치된 버전과 새 버전이 표시됩니다. 설치형으로 깐 게임에서만 되고, 홈브루 메뉴로 실행한 경우에는 안 됩니다.", "시스템 탭 › 업데이트 확인"},
+    {"[시스템] 메모리 최적화", "A", "글자나 그래픽이 깨질 때 누르면 그래픽 메모리를 비우고 글꼴을 다시 불러옵니다.",
+     "글자나 그래픽이 깨질 때 누르는 기능입니다.\n\nA를 누르면 쓰지 않는 그래픽 메모리를 비우고, 글꼴 그림을 다시 불러옵니다. 처리하는 동안 화면이 잠시 멈출 수 있습니다.\n\n세이브와 온라인 연결에는 영향이 없습니다. 눌러도 그대로면 게임을 재시작하세요.", "시스템 탭 › 메모리 최적화"},
+    {"[시스템] 로그 기록 활성화", "켬 / 끔", "오류를 제보할 때 켭니다. 켜면 로그 전송·삭제 항목이 나옵니다.",
+     "게임과 오류 기록(로그)을 SD카드에 남길지 정합니다.\n\n오류를 제보할 때 켜 두면 원인을 찾을 수 있습니다. 켜면 '로그 파일 전송'과 '로그 파일 삭제' 항목이 나타납니다.\n\n로그 파일 전송: QR 코드를 휴대폰으로 찍어 최근 로그를 받습니다.\n로그 파일 삭제: A를 두 번 누르면 지금 실행 중인 로그를 빼고 지웁니다.\n\n재시작 후 적용되고, 끄면 새 로그를 만들지 않습니다.", "시스템 탭 › 로그 기록 활성화 (켜면 로그 파일 전송·삭제가 아래에 나옴)"},
+    {"[시스템] CPU / GPU 부스트", "부스트 / 기본", "CPU와 GPU 클럭을 올려 더 부드럽게 돌립니다. 기본은 부스트입니다.",
+     "스위치의 CPU, GPU, 메모리 속도를 정합니다.\n\n부스트(기본): CPU 1785MHz와 GPU·메모리를 순정 최고 속도로 올려 화면이 더 부드럽습니다.\n기본: 스위치 기본 속도로 돌립니다. 배터리가 조금 오래 가지만 느려질 수 있습니다.\n\n순정 범위 안의 속도라 기기에 무리가 없습니다. 바로 적용됩니다.", "시스템 탭 › CPU / GPU 부스트"},
+    {"[시스템] 게임 재시작", "A", "(재시작) 설정을 적용합니다. 마지막 저장 이후 진행은 사라집니다.",
+     "게임을 껐다가 다시 켭니다.\n\n(재시작)이 붙은 설정이나 모드를 바꾼 뒤에 눌러 적용합니다.\n\n마지막으로 저장한 뒤의 진행은 사라집니다. 먼저 마을에서 저장하고 누르세요.", "시스템 탭 › 게임 재시작"},
+    {"[시스템] 시스템 언어", "", "메뉴와 안내 문구의 언어입니다. 게임 본문은 바뀌지 않습니다.",
+     "이 설정 메뉴와 포트 안내 문구의 언어를 고릅니다. 한국어 · English · 日本語 중에서 고릅니다.\n\n게임 본문(대사, 게임 메뉴)의 언어는 바뀌지 않습니다.\n\n재시작 후 적용됩니다.", "시스템 탭 › 시스템 언어 (재시작)"},
+    {"[시스템] 큰 텍스처 미리 준비", "A", "큰 텍스처를 미리 만들어 로딩을 줄입니다. 모드를 바꾼 뒤 다시 누르세요.",
+     "큰 텍스처의 절반 해상도 사본을 미리 만들어 둡니다. 미리 만들어 두면 로딩 화면이 짧아지고 버벅임이 줄어듭니다.\n\n처음 한 번은 시간이 오래 걸리지만, 그동안에도 게임은 할 수 있습니다. 이미 만든 것은 건너뛰므로 두 번째부터는 금방 끝납니다.\n\n모드를 추가하거나 바꿨을 때만 다시 누르면 됩니다. 그래픽의 '큰 텍스처'가 최적화일 때만 의미가 있습니다.", "시스템 탭 › 큰 텍스처 미리 준비 (맨 아래)"},
+    {"[온라인] 온라인 플레이", "켬 / 끔", "PC·안드로이드판과 같이 합니다. 게임 옵션의 크로스플레이도 켜 두세요.",
+     "온라인 기능 전체를 켜거나 끕니다.\n\n켜면 PC판, 안드로이드판과 같은 서버에 접속해 함께 플레이할 수 있습니다.\n\n다른 기종의 방이 보이려면 게임 자체 옵션의 '크로스플레이'도 켜 두어야 합니다. 꺼져 있으면 스위치끼리만 보입니다.\n\n재시작 후 적용됩니다.", "온라인 탭 › 온라인 플레이"},
+    {"[온라인] 온라인 이름", "A", "다른 사람에게 보이는 이름입니다. 앞에 NX_가 붙습니다.",
+     "다른 플레이어에게 보이는 이름입니다.\n\n영문, 숫자, -, _ 로 16자까지 쓸 수 있습니다. 스위치 사용자라는 표시로 이름 앞에 NX_가 붙습니다.\n\nA를 눌러 바꿉니다. 재시작 후 적용됩니다.", "온라인 탭 › 온라인 이름"},
+    {"[온라인] 온라인 서버", "A", "공식 서버와 우리 스위치 전용 서버 중에서 고릅니다.",
+     "접속할 온라인 서버를 고릅니다.\n\n공식: PC판 개발자가 운영하는 서버입니다. PC·안드로이드 유저와 함께 플레이할 수 있습니다.\n\n스위치 전용: 우리가 운영하는 서버입니다. 스위치 유저끼리만 만나고, 신고받은 사람을 차단할 수 있습니다.\n\n친구 목록, 공개 로비, 보이는 방은 서버마다 따로 보관됩니다. 서버를 바꾸면 그쪽 친구 목록이 비어 보이지만 사라진 게 아니고, 되돌리면 그대로 나옵니다.", "온라인 탭 › 온라인 서버"},
+    {"[온라인] 파티 거래", "A", "비밀번호 방 2인 파티에서 장비와 골드를 서로 바꿉니다.",
+     "같은 방 파티원과 장비와 골드를 서로 바꿉니다.\n\n비밀번호를 건 방에서 2인 파티일 때만 쓸 수 있고, 둘 다 같은 버전이어야 합니다. 각자 착용하지 않은 장비 0~3개와 골드를 올립니다.\n\n상대가 올린 장비의 옵션과 이름을 확인한 뒤, 둘 다 [제안]과 [확인]을 누르면 교환됩니다. 목록을 바꾸면 양쪽 확인이 취소됩니다.\n\n교환이 끝나면 각자 한 번 자동 저장됩니다. 캐릭터 생성 초기 장비와 비정상 아이템은 거래할 수 없습니다.", "온라인 탭 › 파티 거래"},
+    {"[온라인] 방 비밀번호", "A", "내가 여는 방의 숫자 4자리 비밀번호입니다. 비우면 해제됩니다.",
+     "내가 여는 온라인 방에 숫자 4자리 비밀번호를 겁니다.\n\n비밀번호를 걸면 들어오는 사람은 먼저 비밀번호를 입력해야 하고, 모르면 들어올 수 없습니다. 비워 두면 비밀번호가 없어집니다.\n\n잠긴 방에 들어갈 때는 여기 적어 둔 비밀번호를 먼저 시도합니다. 파티 거래는 비밀번호 방에서만 됩니다.", "온라인 탭 › 방 비밀번호"},
+    {"[순위표] 순위표 등록", "A", "내 기록 전체를 등록합니다. 순위표 화면에서 +는 이름 변경, Y 두 번은 삭제입니다.",
+     "내 기록 전체를 스위치 온라인 순위표에 올립니다. 보스 시간, 20보스 연속전, 캐릭터, 전투 기록, 트로피가 모두 올라갑니다.\n\nA를 누르면 처음 한 번만 이름을 묻고, 그 뒤로는 순위표를 열 때 새 기록이 자동으로 올라갑니다.\n\n순위표 화면에서 + 버튼은 이름 바꾸기, Y를 두 번 누르면 서버의 내 기록을 지우고 등록을 멈춥니다. PC 순위와는 따로입니다.", "순위표 탭 › 순위표 등록 (맨 아래)"},
+    {"[친구] 친구 추가", "A", "상대 친구 코드(XXXX-XXXX)를 입력해 요청을 보냅니다. X로 친구를 삭제합니다.",
+     "친구를 추가하고 관리합니다.\n\n나의 친구 코드: 상대에게 알려 줄 내 코드입니다.\n친구 추가: 상대의 친구 코드(XXXX-XXXX)를 입력해 친구 요청을 보냅니다.\n친구 목록: 친구의 접속 상태가 나옵니다. X를 누르면 그 친구를 삭제합니다.\n\n쪽지 칸에는 최근 주고받은 쪽지가 나옵니다.", "친구 탭 › 나의 친구 코드 · 친구 추가 · 친구 목록"},
+    {"[공개 로비] 이용자 목록", "A", "로비의 이용자에게 A로 친구 요청을 보냅니다.",
+     "공개 로비에는 지금 온라인에 있는 다른 플레이어가 나옵니다. PC·안드로이드 사용자도 나옵니다.\n\n이름을 고르고 A를 누르면 친구 요청을 보냅니다. 이름 옆에는 상대 버전이 나옵니다.\n\n'로비 새로고침'으로 목록을 다시 읽습니다. 공개 로비는 방 찾기가 아니라 친구를 맺는 곳입니다. 친구가 된 뒤 함께 플레이하세요.", "공개 로비 탭 › 로비 새로고침 · 이용자 목록"},
+    {"[문제 해결] 글자가 깨짐", "", "시스템 > 메모리 최적화를 누르고, 그래도 안 되면 재시작하세요.",
+     "글자가 조각나거나 엉뚱한 글자로 깨져 보일 때는 이렇게 해 보세요.\n\n1. 시스템 탭에서 '메모리 최적화'를 누릅니다.\n2. 그래도 그대로면 시스템 탭의 '게임 재시작'을 누릅니다.\n3. 자주 생기면 '로그 기록 활성화'를 켜고, 증상이 생겼을 때 '로그 파일 전송'으로 받아 제보해 주세요.", "시스템 탭 › 메모리 최적화"},
+    {"[문제 해결] 오래 하면 멈춤", "", "큰 텍스처를 최적화로 두고 큰 텍스처 미리 준비를 한 번 실행하세요.",
+     "오래 플레이하면 멈추거나 그림이 사라질 때는 이렇게 해 보세요.\n\n1. 설정 › 그래픽의 '큰 텍스처'를 최적화로 둡니다.\n2. 시스템 탭의 '큰 텍스처 미리 준비'를 한 번 실행합니다.\n3. 그래도 생기면 '메모리 최적화'를 누르거나 게임을 재시작합니다.", "설정 탭 › 그래픽 › 큰 텍스처  /  시스템 탭 › 큰 텍스처 미리 준비"},
+    {"[문제 해결] 다른 기종 방이 안 보임", "", "게임 옵션의 크로스플레이를 켜고 연결 테스트를 해 보세요.",
+     "PC·안드로이드 사용자의 방이 안 보일 때는 이렇게 해 보세요.\n\n1. 게임 자체 옵션의 '크로스플레이'를 켭니다.\n2. 온라인 탭의 '온라인 플레이'가 켜져 있는지 확인합니다.\n3. 온라인 탭의 '연결 테스트'로 인터넷 연결을 확인합니다.\n\n같은 집 공유기를 쓰는 사람끼리는 서버를 거쳐 연결되므로 조금 늦게 붙을 수 있습니다.", "게임 옵션 › 크로스플레이  /  온라인 탭 › 온라인 플레이 · 연결 테스트"},
+};
+#endif
 bool HandleSwitchLeaderboard();
 void DrawSwitchLeaderboard(float em);
 void ResetSwitchLeaderboard();
@@ -450,6 +539,14 @@ std::vector<DcpOptions::OnlineRow> SwitchOnlineRows(const RuntimeOnlinePage& pag
     return rows;
 }
 
+// PS4NX: which lobby this session is on. Friends, the public lobby and the rooms you can see are kept per server, so
+// an empty friend list after turning crossplay off is the other server's list, not a loss.
+std::string LobbyLine(const RuntimeOnlineSocial& social) {
+    return social.lobby_ours
+        ? NxUiText("\xEC\x84\x9C\xEB\xB2\x84\x3A\x20\xEC\x8A\xA4\xEC\x9C\x84\xEC\xB9\x98\x20\xEC\xA0\x84\xEC\x9A\xA9", "Server: Switch only", "\xE3\x82\xB5\xE3\x83\xBC\xE3\x83\x90\xE3\x83\xBC\x3A\x20\x53\x77\x69\x74\x63\x68\x20\xE5\xB0\x82\xE7\x94\xA8")
+        : NxUiText("\xEC\x84\x9C\xEB\xB2\x84\x3A\x20\xEA\xB3\xB5\xEC\x8B\x9D\x20\x28\x50\x43\xEC\x99\x80\x20\xED\x95\xA8\xEA\xBB\x98\x29", "Server: official (with PC)", "\xE3\x82\xB5\xE3\x83\xBC\xE3\x83\x90\xE3\x83\xBC\x3A\x20\xE5\x85\xAC\xE5\xBC\x8F");
+}
+
 std::string SwitchOnlineNote(const RuntimeOnlineSocial& social) {
     std::string status;
     if (social.notice[0]) status = social.notice;
@@ -458,7 +555,8 @@ std::string SwitchOnlineNote(const RuntimeOnlineSocial& social) {
     else if (social.link != RUNTIME_ONLINE_LINK_UP) status = "Connecting to the online service...";
     else if (social.fetched && !social.friend_count && !social.incoming_count && !social.outgoing_count) status = "No friends yet.";
     const std::string tail = "Play online from the game's own Network menu.";
-    return status.empty() ? tail : status + "\n" + tail;
+    const std::string head = LobbyLine(social);
+    return head + "\n" + (status.empty() ? tail : status + "\n" + tail);
 }
 #endif
 std::vector<DcpOptions::OnlineRow> online_rows;
@@ -694,6 +792,10 @@ std::vector<RowRef> RowsOf(Page page, const CheatRows& cheats) {
         }
     }
 #ifdef __SWITCH__
+    if (page == Page::Help) {
+        for (size_t i = 0; i < std::size(kManual); ++i) rows.push_back({Kind::Manual, i});
+        return rows;
+    }
     if (page == Page::Gameplay) {
         rows.push_back({Kind::RuneChart, 0});
 #ifdef DCP_SWITCH_OPENGL_ONLY
@@ -837,11 +939,16 @@ std::string Label(const RowRef& row, const CheatRows& cheats) {
     case Kind::MultiplayerRoom: return NxUiText("온라인 커뮤니티","Online community","オンラインコミュニティ");
     case Kind::Leaderboard:
 #if defined(__SWITCH__) && defined(DCP_SWITCH_OPENGL_ONLY)
-        { const char* titles[]={NxUiText("보스 배틀 순위","Boss battle rankings","ボスバトルランキング"),NxUiText("20보스 연속전 순위","20-boss streak rankings","20ボス連戦ランキング"),NxUiText("캐릭터 순위","Character rankings","キャラクターランキング"),NxUiText("전투 기록 순위","Battle record rankings","戦闘記録ランキング"),NxUiText("트로피 순위","Trophy rankings","トロフィーランキング"),NxUiText("나의 기록","My records","自分の記録"),NxUiText("순위표 참여","Join rankings","ランキング参加")}; return titles[row.index]; }
+        { const char* titles[]={NxUiText("보스 배틀 순위","Boss battle rankings","ボスバトルランキング"),NxUiText("20보스 연속전 순위","20-boss streak rankings","20ボス連戦ランキング"),NxUiText("캐릭터 순위","Character rankings","キャラクターランキング"),NxUiText("전투 기록 순위","Battle record rankings","戦闘記録ランキング"),NxUiText("트로피 순위","Trophy rankings","トロフィーランキング"),NxUiText("나의 기록","My records","自分の記録"),NxUiText("순위표 등록","Register my records","記録を登録")}; return titles[row.index]; }
 #else
         return dcp::Tr("Online Rankings");
 #endif
-    case Kind::Gift: return NxUiText("아이템 전달", "Give an item", "アイテムを渡す");
+    case Kind::Gift: return NxUiText("파티 거래", "Party trade", "アイテム交換");
+#ifdef __SWITCH__
+    case Kind::Manual: return row.index < std::size(kManual) ? kManual[row.index].label : "";
+#else
+    case Kind::Manual: return {};
+#endif
     case Kind::Chat:
         if (row.index == kChatOpenRow) return dcp::Tr("Chat");
         if (row.index == 0) return dcp::Tr("Send message");
@@ -918,17 +1025,23 @@ std::string Help(const RowRef& row, const CheatRows& cheats) {
     case Kind::RuneChart:
         return dcp::Tr("Press A to see which three runes make which spell. A or B closes it.");
     case Kind::Gift:
-        return NxUiText("A 버튼으로 같은 방의 스위치 파티원에게 보낼 창고 아이템을 고릅니다. (1단계: 화면 확인용, 아직 보내지 않습니다)", "Press A to pick a storage item for a Switch party member in this room. (Step 1: preview only, nothing is sent yet)", "Aボタンで同じ部屋のSwitchの仲間に渡す倉庫のアイテムを選びます。");
+        return NxUiText("비밀번호 방 2인 전용 · 자동 저장 10 · 미착용 장비만 거래 가능합니다.", "Private party of two. Live transfer.", "二人のパーティーで使用。即時反映。");
     case Kind::MultiplayerRoom:
         return NxUiText("드래곤즈 크라운 온라인 커뮤니티에서 함께할 동료들을 찾아보세요.", "Find companions in the Dragon\'s Crown online community.", "ドラゴンズクラウンのオンラインコミュニティで仲間を見つけましょう。");
     case Kind::Leaderboard:
 #if defined(__SWITCH__) && defined(DCP_SWITCH_OPENGL_ONLY)
-        { const char* helps[]={NxUiText("보스별 최단 클리어 시간을 확인합니다.","View fastest clear times for each boss.","ボスごとの最短クリアタイムを確認します。"),NxUiText("20보스 연속전의 최단 클리어 시간을 확인합니다.","View the fastest 20-boss streak times.","20ボス連戦の最短クリアタイムを確認します。"),NxUiText("한 캐릭터로 처치한 보스 종류 수를 비교합니다.","Compare distinct bosses defeated by one character.","1キャラクターで倒したボスの種類数を比較します。"),NxUiText("보스 배틀 누적 승리 수를 비교합니다.","Compare total boss battle wins.","ボスバトルの累計勝利数を比較します。"),NxUiText("획득한 트로피와 순위를 확인합니다.","View earned trophies and rankings.","獲得したトロフィーと順位を確認します。"),NxUiText("내가 달성한 기록을 확인합니다.","View your own records.","自分の記録を確認します。"),NxUiText("온라인 순위표에 내 기록을 등록할 수 있도록 설정합니다.","Allow your records to appear in online rankings.","オンラインランキングへの記録登録を設定します。")}; return helps[row.index]; }
+        { const char* helps[]={NxUiText("보스별 최단 클리어 시간을 확인합니다.","View fastest clear times for each boss.","ボスごとの最短クリアタイムを確認します。"),NxUiText("20보스 연속전의 최단 클리어 시간을 확인합니다.","View the fastest 20-boss streak times.","20ボス連戦の最短クリアタイムを確認します。"),NxUiText("한 캐릭터로 처치한 보스 종류 수를 비교합니다.","Compare distinct bosses defeated by one character.","1キャラクターで倒したボスの種類数を比較します。"),NxUiText("보스 배틀 누적 승리 수를 비교합니다.","Compare total boss battle wins.","ボスバトルの累計勝利数を比較します。"),NxUiText("획득한 트로피와 순위를 확인합니다.","View earned trophies and rankings.","獲得したトロフィーと順位を確認します。"),NxUiText("내가 달성한 기록을 확인합니다.","View your own records.","自分の記録を確認します。"),NxUiText("A 버튼으로 내 기록 전체를 등록합니다.","Press A to register all your records.","Aで自分の記録をすべて登録します。")}; return helps[row.index]; }
 #else
         return {};
 #endif
     case Kind::Credits:
         return dcp::Tr("Press A to roll the makers' names up the screen like ending credits. A or B closes them.");
+#ifdef __SWITCH__
+    case Kind::Manual:
+        return row.index < std::size(kManual) ? std::string("\xEC\x9C\x84\xEC\xB9\x98: ") + kManual[row.index].where + "\n" + kManual[row.index].help + "\nA \xEB\xB2\x84\xED\x8A\xBC: \xEC\x9E\x90\xEC\x84\xB8\xED\x9E\x88 \xEB\xB3\xB4\xEA\xB8\xB0" : std::string();
+#else
+    case Kind::Manual: return {};
+#endif
     case Kind::DeleteLogs:
         return dcp::Tr("Press A twice to delete the old log files on the SD card: every run log but this run's, the start log and the crash log. Send log files first if they are needed.");
     case Kind::Prompts:
@@ -1020,11 +1133,16 @@ std::string NoteOf(Page page, const CheatRows& cheats) {
     }
 #ifdef DCP_SWITCH_OPENGL_ONLY
 #ifdef __SWITCH__
-    if (page == Page::Online && online_social.notice[0]) return TranslateLines(online_social.notice);
+    // PS4NX: the Friends and public Lobby tabs say which lobby they are reading, so an empty list is understood as
+    // the other server's rather than as lost friends.
+    if (page == Page::Online && online_social.notice[0])
+        return LobbyLine(online_social) + "\n" + TranslateLines(online_social.notice);
     if (page == Page::Friends) {
-        if (online_social.notice[0]) return TranslateLines(online_social.notice);
-        return state.friend_section == FriendSection::Registered ? FriendsNote() : std::string{};
+        const std::string head = LobbyLine(online_social) + "\n";
+        if (online_social.notice[0]) return head + TranslateLines(online_social.notice);
+        return state.friend_section == FriendSection::Registered ? head + FriendsNote() : head;
     }
+    if (page == Page::Lobby) return LobbyLine(online_social);
     if (page != Page::Room) return {};
 #endif
     if (page == Page::Online) return TranslateLines(SwitchOnlineNote(online_social));
@@ -1103,6 +1221,11 @@ void Change(const RowRef& row, int direction, const CheatRows& cheats) {
 #endif
     case Kind::Cheat: cheats.activate(row.index, direction); break;
     case Kind::Info: break;
+    case Kind::Manual:
+#ifdef __SWITCH__
+        if (direction == 0 && row.index < std::size(kManual)) manual_open = int(row.index);
+#endif
+        break;
     case Kind::Restart:
 #ifdef DCP_SWITCH_OPENGL_ONLY
         if (direction == 0) nx_platform_restart();
@@ -1453,6 +1576,26 @@ bool HandleInput(const CheatRows& cheats, const DcpOptions::PageList& pages, int
             rune_chart_open = false;
         return false;
     }
+#ifdef __SWITCH__
+    if (manual_open >= 0) {
+        // PS4NX: a Help page. Up and down turn to the previous or next item (the list follows); A or B closes it.
+        const int count = int(std::size(kManual));
+        const bool up = pressed(ImGuiKey_GamepadDpadUp, true) || pressed(ImGuiKey_GamepadLStickUp, true) ||
+                        pressed(ImGuiKey_UpArrow, true) || pressed(ImGuiKey_GamepadDpadLeft, true) ||
+                        pressed(ImGuiKey_LeftArrow, true);
+        const bool down = pressed(ImGuiKey_GamepadDpadDown, true) || pressed(ImGuiKey_GamepadLStickDown, true) ||
+                          pressed(ImGuiKey_DownArrow, true) || pressed(ImGuiKey_GamepadDpadRight, true) ||
+                          pressed(ImGuiKey_RightArrow, true);
+        if (up != down) {
+            manual_open = std::clamp(manual_open + (down ? 1 : -1), 0, count - 1);
+            if (state.page == Page::Help) state.row = manual_open;
+        }
+        if (pressed(ImGuiKey_GamepadFaceRight) || pressed(ImGuiKey_GamepadFaceDown) || pressed(ImGuiKey_Escape) ||
+            pressed(ImGuiKey_Enter))
+            manual_open = -1;
+        return false;
+    }
+#endif
     if (credits_open) {
         if (pressed(ImGuiKey_GamepadFaceRight) || pressed(ImGuiKey_GamepadFaceDown) || pressed(ImGuiKey_Escape) ||
             pressed(ImGuiKey_Enter))
@@ -1780,13 +1923,11 @@ void DrawRows(const std::vector<RowRef>& rows, int visible, const CheatRows& che
             break;
         }
         case Kind::Info: value = Hotkeys()[row.index].value; break;
+#ifdef __SWITCH__
+        case Kind::Manual: value = row.index < std::size(kManual) ? kManual[row.index].value : ""; break;
+#endif
         case Kind::Leaderboard:
 #if defined(__SWITCH__) && defined(DCP_SWITCH_OPENGL_ONLY)
-            if (row.index==6) {
-                value = dcp::Tr(board_participating() ? "On" : "Off");
-                lit = board_participating();
-                break;
-            }
 #endif
             prompt_if_idle = true;
             break;
@@ -2259,6 +2400,59 @@ void DrawFooter(const ImVec4& accent, float line) {
 }
 
 #ifdef __SWITCH__
+// PS4NX: a Help item's page over the whole screen: its title, value, the detailed text wrapped in a framed panel, and
+// how to turn pages or close it below.
+void DrawManualPage(float em) {
+    if (manual_open < 0 || manual_open >= int(std::size(kManual))) return;
+    const ManualItem& item = kManual[size_t(manual_open)];
+    const ImGuiIO& io = ImGui::GetIO();
+    ImDrawList* draw = ImGui::GetForegroundDrawList();
+    draw->AddRectFilled(ImVec2(0.0f, 0.0f), io.DisplaySize, IM_COL32(0, 0, 0, 225));
+    ImFont* font = ImGui::GetFont();
+    const float body = ImGui::GetFontSize() * 1.05f, title = ImGui::GetFontSize() * 1.45f;
+    const float pw = std::min(io.DisplaySize.x - em * 4.0f, em * 44.0f);
+    const float pad = em * 1.4f, wrap = pw - pad * 2.0f;
+    const ImVec2 title_size = font->CalcTextSizeA(title, FLT_MAX, wrap, item.label);
+    const ImVec2 text_size = font->CalcTextSizeA(body, FLT_MAX, wrap, item.detail);
+    const float value_h = item.value[0] ? body * 1.6f : 0.0f;
+    // "위치: " + where, in blue under the title
+    const std::string where = std::string("\xEC\x9C\x84\xEC\xB9\x98: ") + item.where;
+    const ImVec2 where_size = font->CalcTextSizeA(body, FLT_MAX, wrap, where.c_str());
+    const float where_h = where_size.y + body * 0.5f;
+    const float ph = std::min(io.DisplaySize.y - em * 4.0f,
+                              pad * 2.0f + title_size.y + em * 0.6f + where_h + value_h + em * 0.6f + text_size.y + em * 2.2f);
+    const ImVec2 p0((io.DisplaySize.x - pw) * 0.5f, (io.DisplaySize.y - ph) * 0.5f);
+    const ImVec2 p1(p0.x + pw, p0.y + ph);
+    draw->AddRectFilled(p0, p1, IM_COL32(24, 20, 34, 250), em * 0.4f);
+    draw->AddRect(p0, p1, IM_COL32(196, 160, 82, 255), em * 0.4f, 0, 2.0f);
+    draw->AddRect(ImVec2(p0.x + 4.0f, p0.y + 4.0f), ImVec2(p1.x - 4.0f, p1.y - 4.0f), IM_COL32(196, 160, 82, 90),
+                  em * 0.3f, 0, 1.0f);
+    draw->PushClipRect(p0, p1, true);
+    float y = p0.y + pad;
+    draw->AddText(font, title, ImVec2(p0.x + pad, y), IM_COL32(240, 206, 120, 255), item.label, nullptr, wrap);
+    y += title_size.y + em * 0.4f;
+    draw->AddLine(ImVec2(p0.x + pad, y), ImVec2(p1.x - pad, y), IM_COL32(196, 160, 82, 160), 1.0f);
+    y += em * 0.6f;
+    draw->AddText(font, body, ImVec2(p0.x + pad, y), IM_COL32(120, 210, 160, 255), where.c_str(), nullptr, wrap);
+    y += where_h;
+    if (item.value[0]) {
+        draw->AddText(font, body, ImVec2(p0.x + pad, y), IM_COL32(150, 200, 255, 255), item.value);
+        y += value_h;
+    }
+    draw->AddText(font, body, ImVec2(p0.x + pad, y), IM_COL32(235, 230, 220, 255), item.detail, nullptr, wrap);
+    char page[32];
+    std::snprintf(page, sizeof page, "%d / %d", manual_open + 1, int(std::size(kManual)));
+    const ImVec2 page_size = font->CalcTextSizeA(body * 0.9f, FLT_MAX, 0.0f, page);
+    draw->AddText(font, body * 0.9f, ImVec2(p1.x - pad - page_size.x, p1.y - pad * 0.6f - page_size.y),
+                  IM_COL32(170, 160, 150, 255), page);
+    draw->PopClipRect();
+    // "십자키 위·아래: 이전/다음  ·  A / B: 닫기"
+    const char* hint = "\xEC\x8B\xAD\xEC\x9E\x90\xED\x82\xA4\x20\xEC\x9C\x84\xC2\xB7\xEC\x95\x84\xEB\x9E\x98\x3A\x20\xEC\x9D\xB4\xEC\xA0\x84\x2F\xEB\x8B\xA4\xEC\x9D\x8C\x20\x20\xC2\xB7\x20\x20\x41\x20\x2F\x20\x42\x3A\x20\xEB\x8B\xAB\xEA\xB8\xB0";
+    const ImVec2 hint_size = ImGui::CalcTextSize(hint);
+    draw->AddText(ImVec2((io.DisplaySize.x - hint_size.x) * 0.5f, std::min(p1.y + em * 0.6f, io.DisplaySize.y - em - hint_size.y)),
+                  IM_COL32(230, 220, 200, 255), hint);
+}
+
 // PS4NX: the rune magic chart over the whole screen, kept to its shape, with how to close it below.
 void DrawRuneChart(float em) {
     if (!rune_chart_open) return;
@@ -3385,6 +3579,7 @@ void DrawIllustratedMenu(ImTextureData* texture,const CheatRows& cheats,const Dc
     ImGui::PopStyleVar(2);
     DrawLogShare(width,em);
     DrawRuneChart(em);
+    DrawManualPage(em);
     DrawCredits(em);
     DrawSwitchLeaderboard(em);
     DrawGift(em);
@@ -3433,6 +3628,10 @@ void Draw(const CheatRows& cheats, const DcpOptions::PageList& pages, int page_i
     for (size_t i = 0; i < pages.count; ++i) {
         const Page candidate = pages.pages[i];
         const std::vector<RowRef> rows = RowsOf(candidate, cheats);
+#if defined(__SWITCH__) && defined(DCP_SWITCH_OPENGL_ONLY)
+        // PS4NX: the Help tab's long list scrolls; it must not make every tab as tall as the screen.
+        if (candidate != Page::Help)
+#endif
         max_rows = std::max(max_rows, rows.size());
         note_capacity = std::max(note_capacity, WrappedHeight(NoteOf(candidate, cheats), wrap_width));
         for (const RowRef& row : rows) {
@@ -3590,6 +3789,7 @@ void Draw(const CheatRows& cheats, const DcpOptions::PageList& pages, int page_i
 #ifdef __SWITCH__
     DrawLogShare(width, em);
     DrawRuneChart(em);
+    DrawManualPage(em);
     DrawCredits(em);
 #if defined(DCP_SWITCH_OPENGL_ONLY)
     DrawSwitchLeaderboard(em);

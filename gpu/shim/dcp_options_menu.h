@@ -26,14 +26,15 @@ inline constexpr int kKey = SDL_SCANCODE_F1;
 inline constexpr char kTitle[] = "OPTIONS";
 
 #ifdef DCP_SWITCH_OPENGL_ONLY
-enum class Page { Switch, Display, Graphics, Gameplay, Online, Controls, Cheats, Mods, Room, Friends, Lobby, Trophies, Rankings, Settings };
+enum class Page { Switch, Display, Graphics, Gameplay, Online, Controls, Cheats, Mods, Room, Friends, Lobby, Trophies, Rankings, Settings, Help };
 // No Display page on Switch: window mode, VSync (on the Switch page) and wider aspect ratios are PC-only.
 // No Cheats page on Switch either (PS4NX).
 // PS4NX tab order: Online first (what Switch players come here for), the Switch page last.
 inline constexpr Page kFrameSettingsPage = Page::Switch;
 #ifdef __SWITCH__
+// PS4NX: Help (the settings manual) is the last tab.
 inline constexpr std::array kPages{Page::Online, Page::Rankings, Page::Trophies, Page::Friends,
-                                   Page::Lobby, Page::Settings, Page::Switch};
+                                   Page::Lobby, Page::Settings, Page::Switch, Page::Help};
 // PS4NX: Mods is its own tab under Settings (receiving mods from a phone, switching packs on and off, restart).
 inline constexpr std::array kSettingsTabs{Page::Graphics, Page::Controls, Page::Gameplay, Page::Mods};
 #else
@@ -86,7 +87,7 @@ constexpr int RecoverPage(const PageList& list, Page selected) {
 constexpr const char* PageName(Page page) {
     switch (page) {
 #ifdef DCP_SWITCH_OPENGL_ONLY
-    case Page::Rankings: return "Online Rankings";
+    case Page::Rankings: return "Rankings"; // PS4NX: short, so the Help tab still fits on the tab row
     case Page::Settings: return "Settings";
     case Page::Switch: return "System";
     case Page::Mods: return "Mods";
@@ -94,6 +95,7 @@ constexpr const char* PageName(Page page) {
     case Page::Friends: return "Friend list";
     case Page::Lobby: return "Lobby";
     case Page::Trophies: return "Trophies";
+    case Page::Help: return "Help";
 #endif
     case Page::Display: return "Display";
     case Page::Graphics: return "Graphics";
@@ -116,6 +118,7 @@ constexpr const char* PageNote(Page page) {
     case Page::Rankings:
     case Page::Settings:
     case Page::Trophies: return "";
+    case Page::Help: return "Settings manual. Move up and down to read each item.";
     case Page::Lobby:
         return "Lists your online name so players on other systems can send you a friend request, and shows who else is "
                "listed. It is not a room browser: play together after you are friends.";
@@ -426,6 +429,7 @@ constexpr bool NxSettingOffered(Page page, std::string_view key) {
     switch (page) {
     case Page::Controls: return key == "PAD_MAP" || key == "TOUCH_ABS" || key == "VOICE_PTT";
     case Page::Gameplay: return key == "VOICE" || key == "CHAT";
+    case Page::Online: return key == "LOBBY_PICK";
     case Page::Switch: return key == "NX_BOOST"; // PS4NX: V-Sync stays off, not offered
     case Page::Graphics: return key == "TEX_HALF";
     default: return false;
@@ -439,7 +443,13 @@ inline constexpr Choice kNxVoicePttChoices[] = {{"ZL", "ZL"}, {"7", "L stick cli
 inline constexpr Choice kNxCameraFollowChoices[] = {{"0", "Off"}, {"1", "On"}};
 inline constexpr Choice kNxChatChoices[] = {{"1", "On"}, {"0", "Off"}};
 inline constexpr Choice kNxTexHalfChoices[] = {{"1", "Optimized"}, {"0", "Original"}};
-inline constexpr std::array<NxSetting, 18> kNxSettings{{
+// PS4NX: which lobby to sign in to. The game's own crossplay option cannot be read on every game-data version, so the
+// server is chosen here instead of guessed.
+inline constexpr Choice kNxLobbyPickChoices[] = {{"official", "Official (with PC)"}, {"switch", "Switch only"}};
+inline constexpr std::array<NxSetting, 19> kNxSettings{{
+    {"LOBBY_PICK", "Online server",
+     "Official: the PC port's server, with the PC and Android players. Switch only: our own server, where reported players can be blocked. Each server keeps its own friends and rooms.",
+     Apply::Live, kNxLobbyPickChoices},
     {"TEX_HALF", "Big textures", "Optimized keeps the game's largest pictures (4096-pixel character and stage atlases) at half resolution: a quarter of the GPU memory, fewer freezes and missing pictures in long sessions. Original keeps them whole.",
      Apply::Restart, kNxTexHalfChoices},
     {"NX_SAFE", "Boot mode", "Performance enables faster ARM64/dynarec hooks. Safe disables them.",
