@@ -199,9 +199,12 @@ set(DCP_RUNTIME_SOURCES
 # PS4NX: the installer's Switch button icon patches, embedded so the Controls tab can switch icons (nx_prompts.c).
 set(DCP_PROMPTS_BUTTONS ${CMAKE_SOURCE_DIR}/installer/romfs/prompts/CUSA10209.pxcpk)
 set(DCP_PROMPTS_MANUAL ${CMAKE_SOURCE_DIR}/installer/romfs/prompts/CUSA10209.manual.pxcpk)
+# Odin Sphere Leifthrasir (Asia): the button atlas in the Korean Original and Refined mode archives.
+set(DCP_PROMPTS_ODIN_OR ${CMAKE_SOURCE_DIR}/installer/romfs/prompts/CUSA03873.pxcpk)
+set(DCP_PROMPTS_ODIN_RE ${CMAKE_SOURCE_DIR}/installer/romfs/prompts/CUSA03873.manual.pxcpk)
 set_source_files_properties(src/nx/nx_prompts.c PROPERTIES
-    COMPILE_DEFINITIONS "DCP_PROMPTS_BUTTONS_PATH=\"${DCP_PROMPTS_BUTTONS}\";DCP_PROMPTS_MANUAL_PATH=\"${DCP_PROMPTS_MANUAL}\""
-    OBJECT_DEPENDS "${DCP_PROMPTS_BUTTONS};${DCP_PROMPTS_MANUAL}")
+    COMPILE_DEFINITIONS "DCP_PROMPTS_BUTTONS_PATH=\"${DCP_PROMPTS_BUTTONS}\";DCP_PROMPTS_MANUAL_PATH=\"${DCP_PROMPTS_MANUAL}\";DCP_PROMPTS_ODIN_OR_PATH=\"${DCP_PROMPTS_ODIN_OR}\";DCP_PROMPTS_ODIN_RE_PATH=\"${DCP_PROMPTS_ODIN_RE}\""
+    OBJECT_DEPENDS "${DCP_PROMPTS_BUTTONS};${DCP_PROMPTS_MANUAL};${DCP_PROMPTS_ODIN_OR};${DCP_PROMPTS_ODIN_RE}")
 # The built-in system fonts are assembled into runtime_font.c (.incbin): rebuild it when a font changes.
 set(DCP_NOTO_SANS ${CMAKE_SOURCE_DIR}/third_party/fonts/NotoSans-Regular.ttf)
 set(DCP_NOTO_SANS_TC ${CMAKE_SOURCE_DIR}/third_party/fonts/NotoSansTC-Regular.otf)

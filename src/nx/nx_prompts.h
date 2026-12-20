@@ -14,7 +14,9 @@ extern "C" {
 #endif
 
 enum { NX_PROMPTS_UNKNOWN = -1, NX_PROMPTS_PLAYSTATION = 0, NX_PROMPTS_SWITCH = 1 };
-enum { NX_PROMPT_PATCHES = 2 }; /* 0: button icons (DRACRO.CPK), 1: the manual's pictures (DRACRO_CK.CPK) */
+/* 0: button icons (DRACRO.CPK), 1: the manual's pictures (DRACRO_CK.CPK); Odin Sphere: 2: Odin2_OR_KO.CPK, 3: Odin2_RE_KO.CPK.
+ * Each game finds only its own archives; the others are skipped as not found. */
+enum { NX_PROMPT_PATCHES = 4 };
 
 typedef struct {
     char archive[64];

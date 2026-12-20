@@ -749,7 +749,8 @@ static void install_mods(const char *app0, const char *user_dir) {
  * the other (the installer bakes Switch icons in by default); the other set is laid over them for this run. Before the
  * mods and custom looks, which build on it. */
 static void install_prompts(const char *app0) {
-    const int installed=nx_prompts_state(app0,0);
+    int installed=NX_PROMPTS_UNKNOWN;
+    for (int i=0;i<NX_PROMPT_PATCHES && installed<0;++i) installed=nx_prompts_state(app0,i); /* this game's first archive */
     const char *names[]={"PlayStation","Switch"};
     setenv("DCP_PROMPTS_INSTALLED",installed==NX_PROMPTS_SWITCH ? "switch" : installed==NX_PROMPTS_PLAYSTATION ? "playstation" : "",1);
     const char *want=getenv("DCP_PROMPTS");
@@ -1670,7 +1671,7 @@ int main(int argc, char **argv) {
     if (!safe_mode && app0) install_text_translation(settings_file,paths.image_dir,app0,image,size,entry,image+round_page(size)+message_stub_offset,
                                        default_message_stub_bytes());
 #ifdef __SWITCH__
-    if (known_build && app0) install_prompts(app0);
+    if (app0) install_prompts(app0); /* Dragon's Crown and Odin Sphere; other games have none of the archives */
     if (known_build && app0) install_mods(app0,user_dir);
 #endif
     if (!safe_mode && app0) install_custom_appearance(paths.image_dir,app0,user_dir ? user_dir : "user",runtime_online_active(),image,size,entry,

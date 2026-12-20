@@ -13,8 +13,12 @@
             ".hidden " #symbol "_end\n.global " #symbol "_end\n" #symbol "_end:\n.previous\n")
 NXP_EMBED(nxp_buttons, DCP_PROMPTS_BUTTONS_PATH);
 NXP_EMBED(nxp_manual, DCP_PROMPTS_MANUAL_PATH);
+NXP_EMBED(nxp_odin_or, DCP_PROMPTS_ODIN_OR_PATH);
+NXP_EMBED(nxp_odin_re, DCP_PROMPTS_ODIN_RE_PATH);
 extern const unsigned char nxp_buttons[], nxp_buttons_end[];
 extern const unsigned char nxp_manual[], nxp_manual_end[];
+extern const unsigned char nxp_odin_or[], nxp_odin_or_end[];
+extern const unsigned char nxp_odin_re[], nxp_odin_re_end[];
 
 typedef struct {
     uint64_t pos;
@@ -57,7 +61,9 @@ static uint32_t crc32_of(const uint8_t *data, size_t size) {
 }
 
 static int parse(int index, Patch *p) {
-    const uint8_t *b = index ? nxp_manual : nxp_buttons, *end = index ? nxp_manual_end : nxp_buttons_end;
+    static const unsigned char *const starts[NX_PROMPT_PATCHES] = {nxp_buttons, nxp_manual, nxp_odin_or, nxp_odin_re};
+    static const unsigned char *const ends[NX_PROMPT_PATCHES] = {nxp_buttons_end, nxp_manual_end, nxp_odin_or_end, nxp_odin_re_end};
+    const uint8_t *b = starts[index], *end = ends[index];
     memset(p, 0, sizeof *p);
     if (end - b < 32 || memcmp(b, "PXCPK1\0\0", 8)) return -1;
     const uint8_t *q = b + 8;
