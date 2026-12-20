@@ -96,10 +96,19 @@ struct SplashSource {
     unsigned int size = 0;
 };
 
-/* SD overrides take priority. The RomFS set can be completed by art shipped with the runtime. */
+extern "C" int runtime_file_translate(const char* guest, char* out, size_t size);
+
+/* SD overrides take priority. The RomFS set can be completed by art shipped with the runtime. PS4NX: another title
+ * than Dragon's Crown Pro (Odin Sphere ...) shows no Dragon's Crown art: only a splash in its own folder, else the
+ * game's own PS4 background picture (sce_sys/pic1.png, pic0.png). */
 void LoadSplash(GlState& state) {
     const std::string root = nx_platform_root() ? nx_platform_root() : "sdmc:/switch/ps4nx";
-    const std::string folders[] = {root, "sdmc:/switch/ps4nx", "romfs:"};
+    const bool dcp_title = (DcpSettings::Get().features.load() & DcpSettings::DcpTitle) != 0;
+    std::vector<std::string> folders{root};
+    if (dcp_title) {
+        folders.push_back("sdmc:/switch/ps4nx");
+        folders.push_back("romfs:");
+    }
     const SplashSource bundled[] = {
         {"splash_4.jpg", dcp_splash_4, dcp_splash_size_4},
         {"splash_5.jpg", dcp_splash_5, dcp_splash_size_5},
@@ -122,6 +131,15 @@ void LoadSplash(GlState& state) {
         }
         if (!found.empty()) {
             break;
+        }
+    }
+    if (found.empty() && !dcp_title) {
+        for (const char* guest : {"/app0/sce_sys/pic1.png", "/app0/sce_sys/pic0.png"}) {
+            char host[1024];
+            if (runtime_file_translate(guest, host, sizeof host) == 0 && FileExists(host)) {
+                found.push_back({host});
+                break;
+            }
         }
     }
     if (found.empty()) {
