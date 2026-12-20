@@ -596,8 +596,6 @@ std::vector<RowRef> RowsOf(Page page, const CheatRows& cheats) {
                 if (key == DcpOptions::kNxSettings[i].env_key) rows.push_back({Kind::NxSetting, i});
         };
         if (page == Page::Settings) {
-            if (DcpSettings::Get().features.load() & DcpSettings::RenderResolution) // Odin Sphere: 1080p / 720p
-                rows.push_back({Kind::Setting, size_t(DcpOptions::Id::RenderResolution)});
             nx("PAD_MAP");
             rows.push_back({Kind::Setting, size_t(DcpOptions::Id::ControllerRumble)});
             rows.push_back({Kind::Prompts, 0});
