@@ -1317,6 +1317,17 @@ void TextureCache::NextFrame() {
                           (unsigned long long)((arena_used + arena_free) >> 20),
                           (unsigned long long)(arena_big >> 20),
                           arena_allocations, arena_spans);
+        // PS4NX: where the GPU thread's time went over these 600 frames, in ms a frame (CNTPCT at 19.2 MHz):
+        // draw = draws handled (CPU work of the GPU thread), present = frame shown (waits on the GPU, swap
+        // included), cs = compute shaders run on the CPU. Together near the frame time: the GPU thread sets the pace;
+        // well below it: the game's own threads (the CPU) do.
+        static u64 last[4]{};
+        const u64 now[4] = {g_nx_prof.draw.load(), g_nx_prof.present.load(), g_nx_prof.cs.load(), g_nx_prof.cs_count.load()};
+        const auto ms = [&](int i) { return double(now[i] - last[i]) / 19200.0 / 600.0; };
+        nx_platform_trace("Prof: frame=%llu draw=%.2fms present=%.2fms cs=%.2fms cs_dispatches=%llu (per frame)\n",
+                          (unsigned long long)frame, ms(0), ms(1), ms(2),
+                          (unsigned long long)((now[3] - last[3]) / 600));
+        for (int i = 0; i < 4; ++i) last[i] = now[i];
     }
 #endif
 }
