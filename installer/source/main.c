@@ -615,6 +615,7 @@ static void draw_detail(void) {
     ui_text(48, 544, 22, C_MUTE, T("세이브와 설정은 sdmc:/switch/ps4nx/<타이틀ID>/ 에 저장돼요."), 0);
     if (g_manual_avail && is_dcp_title(g_game.title_id))
         ui_text(48, 580, 22, C_TEXT, T("설명서 조작 방법(스위치판): 이미 설치했다면 \uE0E5로 이것만 바로 적용할 수 있어요 (다시 설치 안 해도 돼요)."), UI_W - 96);
+    ui_text(48, 640, 22, C_OK, T("\uE0F0 디스코드 커뮤니티: 정보 공유와 질문은 여기서! QR코드로 바로 들어와요."), UI_W - 96);
     footer(g_prompts_avail ? T("\uE0E0 설치하기    \uE0E3 버튼 표시    \uE0E2 없는 함수    \uE0F0 디스코드    \uE0E1 뒤로")
                            : T("\uE0E0 설치하기    \uE0E2 없는 함수 보기    \uE0F0 디스코드    \uE0E1 뒤로"));
 }
@@ -629,10 +630,12 @@ static void draw_discord_qr(void) {
     for (int y = 0; y < PX_DISCORD_QR_N; ++y)
         for (int x = 0; x < PX_DISCORD_QR_N; ++x)
             if (kDiscordQr[y][x] == '#') ui_rect(x0 + quiet + x * cell, y0 + quiet + y * cell, cell, cell, RGB(0, 0, 0));
-    const char *title = T("디스코드");
+    const char *title = T("PS4NX 디스코드 커뮤니티");
     ui_text((UI_W - ui_text_width(30, title)) / 2, y0 - 46, 30, C_TEXT, title, 0);
+    const char *invite = T("포팅 팁과 실행되는 게임 정보를 함께 나눠요. 막히는 건 언제든 편하게 물어보세요!");
+    ui_text((UI_W - ui_text_width(22, invite)) / 2, y0 + box + 12, 22, C_TEXT, invite, 0);
     const char *url = "discord.gg/p5gKGcvuP";
-    ui_text((UI_W - ui_text_width(24, url)) / 2, y0 + box + 14, 24, C_MUTE, url, 0);
+    ui_text((UI_W - ui_text_width(22, url)) / 2, y0 + box + 44, 22, C_MUTE, url, 0);
     footer(T("\uE0F0 / \uE0E1 닫기"));
 }
 
