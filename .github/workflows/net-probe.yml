@@ -1,0 +1,53 @@
+# PS4NX online: the network library with Mbed TLS (as on Switch) against the official lobby, and a Switch compile of it.
+name: PS4NX online network check
+on:
+  push:
+    branches: [ps4-nx-porter]
+    paths: ['src/net/**', 'tools/net_probe/**', 'launcher/online_client.*', 'launcher/online_view.*', '.github/workflows/net-probe.yml']
+  workflow_dispatch:
+jobs:
+  lobby:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Mbed TLS 2.28.10 (the Switch package's version)
+        run: |
+          git clone -q --depth 1 --branch mbedtls-2.28.10 https://github.com/Mbed-TLS/mbedtls.git /tmp/mbedtls
+          cmake -S /tmp/mbedtls -B /tmp/mbedtls/build -DENABLE_PROGRAMS=OFF -DENABLE_TESTING=OFF >/dev/null
+          cmake --build /tmp/mbedtls/build -j4 >/dev/null
+      - name: Build probe
+        run: |
+          SRCS=$(ls src/net/*.cpp | grep -v websocket_win)
+          g++ -std=c++20 -O2 -Wall -Wextra -DDCP_NET_MBEDTLS -DDCP_PORT_VERSION='"1.4.0"' -Isrc -I/tmp/mbedtls/include \
+            tools/net_probe/net_probe.cpp $SRCS -o net_probe \
+            /tmp/mbedtls/build/library/libmbedtls.a /tmp/mbedtls/build/library/libmbedx509.a /tmp/mbedtls/build/library/libmbedcrypto.a -pthread
+      - name: Probe the official lobby
+        run: ./net_probe wss://dcp-lobby.saulobenigno.workers.dev
+      - name: Friends panel client under ASan/UBSan (as the Switch Options menu drives it)
+        run: |
+          SRCS=$(ls src/net/*.cpp | grep -v websocket_win)
+          g++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -DDCP_NET_MBEDTLS \
+            -DDCP_PORT_VERSION='"1.4.0"' -Isrc -Ilauncher -I/tmp/mbedtls/include \
+            tools/net_probe/social_probe.cpp launcher/online_client.cpp launcher/online_view.cpp $SRCS -o social_probe \
+            /tmp/mbedtls/build/library/libmbedtls.a /tmp/mbedtls/build/library/libmbedx509.a /tmp/mbedtls/build/library/libmbedcrypto.a -pthread
+          ./social_probe wss://dcp-lobby.saulobenigno.workers.dev
+  switch-compile:
+    runs-on: ubuntu-24.04
+    container:
+      image: devkitpro/devkita64:latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile src/net for Switch
+        run: |
+          dkp-pacman -S --needed --noconfirm switch-mbedtls || true
+          export PATH=$DEVKITPRO/devkitA64/bin:$PATH
+          mkdir -p obj
+          for f in src/net/*.cpp; do
+            case $f in *websocket_win.cpp) continue;; esac
+            aarch64-none-elf-g++ -std=gnu++20 -c -O2 -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE \
+              -D__SWITCH__ -DDCP_NET_MBEDTLS -DDCP_PORT_VERSION='"1.4.0"' -Isrc -I$DEVKITPRO/libnx/include \
+              -I$DEVKITPRO/portlibs/switch/include -Wall -Wextra $f -o obj/$(basename $f .cpp).o || exit 1
+          done
+          ls obj

@@ -1,0 +1,107 @@
+name: Deploy independent Switch leaderboard beta
+on:
+  push:
+    branches: [ps4-nx-porter]
+    paths: ['.github/workflows/deploy-switch-leaderboard.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: dqp-nx-leaderboard-beta-deploy
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/ps4-nx-porter' && (github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Deploy approved independent Switch leaderboard beta')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: server/switch-leaderboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate top-ten storage eviction, trophy galleries and request protocol
+        run: |
+          node --test validation.test.js worker.test.js
+          node --check worker.js
+          node --check admin.js
+      - name: Check dedicated Cloudflare deployment credentials
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.DQP_NX_CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.DQP_NX_CF_ACCOUNT_ID }}
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::Add DQP_NX_CF_API_TOKEN in repository Actions secrets."; exit 1; }
+          set -euo pipefail
+          if [[ -z "$CLOUDFLARE_ACCOUNT_ID" ]]; then
+            # Never choose arbitrarily from multiple accounts; only accept a single visible account.
+            body="$(curl -fsS --max-time 30 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" 'https://api.cloudflare.com/client/v4/accounts?page=1&per_page=50')" || { echo "::error::Account discovery failed; token must have Account Settings Read."; exit 1; }
+            if ! jq -e '.success == true and (.result | length == 1) and ((.result_info.total_count // 1) == 1) and ((.result_info.total_pages // 1) <= 1)' >/dev/null <<<"$body"; then
+              echo "::error::Could not uniquely identify the Cloudflare account. Register DQP_NX_CF_ACCOUNT_ID explicitly."
+              exit 1
+            fi
+            CLOUDFLARE_ACCOUNT_ID="$(jq -r '.result[0].id' <<<"$body")"
+          fi
+          [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[a-fA-F0-9]{32}$ ]] || { echo "::error::Invalid Cloudflare Account ID."; exit 1; }
+          echo "::add-mask::$CLOUDFLARE_ACCOUNT_ID"
+          printf 'CLOUDFLARE_ACCOUNT_ID=%s\n' "$CLOUDFLARE_ACCOUNT_ID" >> "$GITHUB_ENV"
+          echo "Cloudflare account identified."
+      - name: Deploy only the independent beta Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.DQP_NX_CF_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          npx --yes wrangler@4 deploy --dry-run --config wrangler.toml
+          npx --yes wrangler@4 deploy --config wrangler.toml 2>&1 | tee "$RUNNER_TEMP/dqp-worker-deploy.txt"
+          base="$(grep -Eo 'https://dqp-nx-leaderboard-beta\.[A-Za-z0-9.-]+\.workers\.dev' "$RUNNER_TEMP/dqp-worker-deploy.txt" | head -n 1 || true)"
+          test -n "$base" || { echo "::error::No workers.dev deployment URL reported. Check the dedicated account's workers.dev configuration."; exit 1; }
+          printf '%s\n' "$base" > "$RUNNER_TEMP/dqp-worker-url.txt"
+      - name: Verify health and read-only WebSocket request
+        run: |
+          set -euo pipefail
+          base="$(cat "$RUNNER_TEMP/dqp-worker-url.txt")"
+          curl -fsS --retry 4 --retry-all-errors "$base/health" | jq -e '.edition == "dqp-nx-beta-1" and .verified == false'
+          # workers.dev may continue serving the preceding version briefly after upload.
+          ready=0
+          for attempt in $(seq 1 30); do
+            page="$(curl -sS --max-time 15 -o "$RUNNER_TEMP/admin-check.html" -w '%{http_code}' "$base/admin?deploy_check=${GITHUB_RUN_ID}-${attempt}" || true)"
+            status="$(curl -sS --max-time 15 -o "$RUNNER_TEMP/admin-api-check.json" -w '%{http_code}' -X POST "$base/admin/api" -H 'Content-Type: application/json' --data '{"op":"status"}' || true)"
+            echo "Admin readiness attempt $attempt: page=$page unauthorized_api=$status"
+            if [[ "$page" == 200 ]] && grep -q 'Dragons Crown Nx' "$RUNNER_TEMP/admin-check.html" && { [[ "$status" == 401 ]] || [[ "$status" == 503 ]]; }; then
+              ready=1
+              break
+            fi
+            sleep 5
+          done
+          test "$ready" = 1 || { echo "::error::Admin route did not become ready; inspect deployed Worker version and routing."; exit 1; }
+          echo "Admin HTML and unauthenticated API protection verified."
+          export BOARD_WS="wss://${base#https://}/leaderboard"
+          node --input-type=module <<'JS'
+          const ws = new WebSocket(process.env.BOARD_WS);
+          const timer = setTimeout(() => { ws.close(); process.exit(1); }, 15000);
+          ws.addEventListener("open", () => ws.send(JSON.stringify({op:"list",seq:1,edition:"dqp-nx-beta-1",board:"harpy"})));
+          ws.addEventListener("message", event => {
+            try {
+              const m = JSON.parse(event.data);
+              if (m.re !== 1 || m.code !== "ok" || !Array.isArray(m.rows) || m.rows.length > 10) throw Error("bad response");
+              console.log("Read-only leaderboard request passed");
+              clearTimeout(timer); ws.close();
+            } catch { clearTimeout(timer); ws.close(); process.exit(1); }
+          });
+          ws.addEventListener("error", () => { clearTimeout(timer); process.exit(1); });
+          JS
+          for board in harpy wyvern doom_beetle golem gazer pirates minotaur vampire warlock medusa wraith killer_rabbit kraken cyclops chimera gargoyle_gate red_dragon arch_demon ancient_dragon demon_king @fight_all @character @combat @trophy; do
+            BOARD_ID="$board" node --input-type=module <<'JS'
+          const ws = new WebSocket(process.env.BOARD_WS);
+          const timer = setTimeout(() => process.exit(1), 15000);
+          ws.onopen = () => ws.send(JSON.stringify({op:"list",seq:1,edition:"dqp-nx-beta-1",board:process.env.BOARD_ID}));
+          ws.onmessage = ({data}) => {
+            const m=JSON.parse(data);
+            if(m.code!=="ok" || !Array.isArray(m.rows) || m.rows.length>10) process.exit(1);
+            clearTimeout(timer); ws.close();
+          };
+          JS
+          done
+          printf '### Switch leaderboard beta deployed\n\n`LEADERBOARD_URL=%s`\n' "$BOARD_WS" >> "$GITHUB_STEP_SUMMARY"
+          printf 'LEADERBOARD_URL=%s\n' "$BOARD_WS"

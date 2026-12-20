@@ -1,0 +1,72 @@
+name: Publish approved DQP-NX 13.0 online update
+# One-time approval: this path and exact commit message must both match.
+# Normal builds never publish an in-game update.
+on:
+  push:
+    branches: [ps4-nx-porter]
+    paths: ['.github/workflows/publish-97.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ps4nx-online-publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.event.head_commit.message == 'Publish approved DQP-NX 13.0 online update (ps4nx-291)'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Verify approved build 291 and download main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Only this explicitly approved source build may publish.
+          for i in $(seq 1 240); do
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/48974735055")
+            test "$(jq -r .head_sha <<<"$run")" = e17280eb94fa94fd18cf3cbd7df559cf106e0216
+            test "$(jq -r .run_number <<<"$run")" = 291
+            if [[ "$(jq -r .status <<<"$run")" = completed ]]; then break; fi
+            sleep 10
+          done
+          test "$(jq -r .status <<<"$run")" = completed
+          test "$(jq -r .conclusion <<<"$run")" = success
+          mkdir -p "$RUNNER_TEMP/update"
+          gh release download ps4nx-291 -R "$GITHUB_REPOSITORY" -p main -D "$RUNNER_TEMP/update"
+          digest=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/ps4nx-291" --jq '.assets[] | select(.name == "main") | .digest')
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          asset_size=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/ps4nx-291" --jq '.assets[] | select(.name == "main") | .size')
+          [[ "$asset_size" =~ ^[1-9][0-9]+$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/ps4nx-291" --jq .object.sha)" = e17280eb94fa94fd18cf3cbd7df559cf106e0216
+          cd "$RUNNER_TEMP/update"
+          echo "${digest#sha256:}  main" | sha256sum -c -
+          test "$(stat -c %s main)" = "$asset_size"
+          test "$(head -c 4 main)" = NSO0
+          printf 'ps4nx-291\n%s\n%s\n' "$(stat -c %s main)" "${digest#sha256:}" > version.txt
+      - name: Check publishing credential
+        env:
+          TOKEN: ${{ secrets.PS4NX_UPDATE_TOKEN }}
+        run: test -n "$TOKEN"
+      - uses: actions/checkout@v4
+        with:
+          repository: hyunwoo597-boop/Dragons-Cruwn-for-Switch-
+          ref: main
+          token: ${{ secrets.PS4NX_UPDATE_TOKEN }}
+          path: publish
+      - name: Publish main and manifest together
+        run: |
+          set -euo pipefail
+          cd publish
+          if cmp -s version.txt "$RUNNER_TEMP/update/version.txt" && cmp -s main "$RUNNER_TEMP/update/main"; then exit 0; fi
+          test "$(head -n 1 version.txt)" = ps4nx-290
+          test "$(sed -n '2p' version.txt)" = 27031904
+          test "$(sed -n '3p' version.txt)" = 33b2e187b77106a02d163c780451ce40aaf1a23a7c7a2135e0748697718d30af
+          cp "$RUNNER_TEMP/update/main" main
+          cp "$RUNNER_TEMP/update/version.txt" version.txt
+          git add -- main version.txt
+          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m 'Publish in-game update ps4nx-291 (DQP-NX 13.0)'
+          git push origin HEAD:main
+          git fetch origin main
+          test "$(git rev-parse origin/main:main)" = "$(git hash-object "$RUNNER_TEMP/update/main")"
+          git show origin/main:version.txt | cmp - "$RUNNER_TEMP/update/version.txt"

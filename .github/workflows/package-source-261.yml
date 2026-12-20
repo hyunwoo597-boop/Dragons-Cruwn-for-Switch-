@@ -1,0 +1,31 @@
+name: Package exact 10.0 source ZIP
+on:
+  push:
+    branches: [ps4-nx-porter]
+    paths: ['.github/workflows/package-source-261.yml']
+permissions:
+  contents: write
+jobs:
+  archive:
+    if: github.event.head_commit.message == 'Attach exact 10.0 source ZIP to private release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ps4nx-261
+          fetch-depth: 1
+      - name: Verify source and create archive
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 3b3e0abc94638742904fbdfb1663c9d76e7f50f8
+          git archive --format=zip --prefix=Dragons_Crown_Nx_10.0_source/ -o "$RUNNER_TEMP/Dragons_Crown_Nx_10.0_source.zip" HEAD
+          unzip -tq "$RUNNER_TEMP/Dragons_Crown_Nx_10.0_source.zip"
+          unzip -l "$RUNNER_TEMP/Dragons_Crown_Nx_10.0_source.zip" | grep 'installer/source/texprep_codec.cpp'
+          sha256sum "$RUNNER_TEMP/Dragons_Crown_Nx_10.0_source.zip"
+      - name: Attach ZIP to existing private release only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release upload ps4nx-261 "$RUNNER_TEMP/Dragons_Crown_Nx_10.0_source.zip" --repo "$GITHUB_REPOSITORY"
+          gh release view ps4nx-261 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | select(.name == "Dragons_Crown_Nx_10.0_source.zip")'

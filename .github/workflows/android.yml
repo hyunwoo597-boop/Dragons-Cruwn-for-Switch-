@@ -1,0 +1,67 @@
+# PS4NX 안드로이드 이식기: the same PKG -> NSP converter as the Switch installer (installer/source), as an APK.
+# The runtime (main NSO, npdm) comes from the latest Switch release, so it is never rebuilt here. No game files or keys.
+name: PS4NX Android build
+
+on:
+  push:
+    branches: [ps4-nx-porter]
+    paths: ['android/**', 'installer/source/**', 'installer/romfs/prompts/**', 'installer/romfs/splash/**', 'installer/romfs/covers/**', 'installer/runtime_nx.ini', '.github/workflows/android.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.10.2' }
+      - name: Mbed TLS
+        run: git clone --depth 1 --branch v3.6.2 --recurse-submodules --shallow-submodules https://github.com/Mbed-TLS/mbedtls.git android/app/src/main/cpp/mbedtls
+      - name: Runtime from the approved Switch release
+        run: |
+          set -euo pipefail
+          # Use the approved online runtime, not obsolete installer asset names.
+          TAG=ps4nx-288
+          echo "runtime from $TAG"; echo "RUNTIME_TAG=$TAG" >> "$GITHUB_ENV"
+          A=android/app/src/main/assets
+          mkdir -p "$A/runtime" "$A/prompts"
+          gh release download "$TAG" -R "${{ github.repository }}" -p main -p main.npdm -D "$A/runtime" --clobber
+          test "$(gh api "repos/${{ github.repository }}/git/ref/tags/$TAG" --jq .object.sha)" = a6dfc5a78476c08f3b773761c67ff913dec03b69
+          (cd "$A/runtime"; printf '%s  main\n%s  main.npdm\n' 'b25fe7dabb6f148afc3259e4a5876cceaf2f693c4855fab7191fb90ff23abeb7' 'c90f46c92f93530ae62b7f6d80ceff302e8f2fb30b8bd041b455253c140d8077' | sha256sum -c -)
+          test "$(head -c 4 "$A/runtime/main")" = NSO0
+          test "$(stat -c %s "$A/runtime/main")" = 27024329
+          cp installer/runtime_nx.ini $A/runtime/nx.ini
+          cp installer/romfs/prompts/*.pxcpk $A/prompts/
+          mkdir -p $A/splash && cp installer/romfs/splash/*.jpg $A/splash/
+          mkdir -p $A/covers && cp installer/romfs/covers/*.jpg $A/covers/
+          ls -la $A/runtime $A/prompts
+      - name: Build APK
+        env:
+          PS4NX_VERSION_CODE: ${{ github.run_number }}
+        run: |
+          gradle -p android --no-daemon assembleRelease
+          cp android/app/build/outputs/apk/release/app-release.apk PS4NX_Android.apk
+          ls -la PS4NX_Android.apk
+          unzip -p PS4NX_Android.apk assets/runtime/main | sha256sum | grep -F "b25fe7dabb6f148afc3259e4a5876cceaf2f693c4855fab7191fb90ff23abeb7"
+          unzip -p PS4NX_Android.apk assets/runtime/main.npdm | sha256sum | grep -F "c90f46c92f93530ae62b7f6d80ceff302e8f2fb30b8bd041b455253c140d8077"
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ps4nx-android-${{ github.run_number }}
+          name: PS4NX 안드로이드 이식기 ${{ github.run_number }}
+          prerelease: true
+          files: PS4NX_Android.apk
+          body: |
+            휴대폰에서 PS4 게임(fPKG)을 스위치 설치형 NSP로 바꿔 스위치 SD카드에 바로 저장하는 앱이에요.
+            - 런타임: ${{ env.RUNTIME_TAG }} 와 같음
+            - prod.keys는 SD카드의 switch/prod.keys를 자동으로 찾아요 (게임 파일·키는 들어있지 않아요)
+            - 4GB가 넘는 NSP는 exFAT SD카드에만 저장돼요
+            제작자 : 디시인사이드 스위치CFW 갤러리 -루카-

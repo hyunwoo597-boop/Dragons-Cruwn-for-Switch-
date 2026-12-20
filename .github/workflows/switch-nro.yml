@@ -1,0 +1,219 @@
+# PS4NX: builds the runtime (Box64 + PS4 HLE + Mesa) and the 이식 설치기 that turns a PS4 fPKG into an NSP.
+# Results go to a GitHub release only (this account's Actions artifact storage is full). No game files or keys.
+name: PS4NX Odin compatibility build
+
+on:
+  push:
+    branches: [ps4nx-odin-sphere-compat]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ps4nx-nro-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lobby-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test server/lobby/test/lobby.test.js
+  build:
+    needs: [lobby-tests]
+    outputs:
+      release_published: ${{ steps.release.outcome == 'success' }}
+    runs-on: ubuntu-24.04
+    container:
+      image: devkitpro/devkita64:latest
+    timeout-minutes: 180
+    steps:
+      - name: Host tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            git ca-certificates python3 python3-venv python3-pip flex bison pkg-config build-essential xz-utils ccache
+      - uses: actions/checkout@v4
+      # Mesa only changes with its pinned commit or patch: built once, then restored (about 10 minutes saved).
+      - name: Mesa SDK cache
+        uses: actions/cache@v4
+        with:
+          path: third_party/mesa-switch/mesa-install
+          key: mesa-${{ hashFiles('tools/build_nx.sh', 'patches/mesa-switch.patch') }}
+      # Compiler cache for the runtime itself (Box64, the renderer, the HLE): only changed files are compiled again.
+      - name: ccache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-${{ github.sha }}
+          restore-keys: ccache-
+      - name: devkitPro packages
+        run: |
+          dkp-pacman -Syu --noconfirm || true
+          dkp-pacman -S --needed --noconfirm switch-dev switch-sdl2 switch-freetype switch-libpng switch-glad switch-mesa switch-mbedtls switch-zlib switch-bzip2 switch-pkg-config switch-harfbuzz
+      - name: Build runtime
+        run: |
+          git config --global --add safe.directory '*'
+          export CCACHE_DIR=$PWD/.ccache CCACHE_BASEDIR=$PWD CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=2G
+          export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache
+          ccache -z || true
+          printf 'const char ps4nx_build_tag[] = "ps4nx-odin-%s";\n' "${{ github.run_number }}" > src/nx/build_tag.c
+          build=${{ github.run_number }}
+          # the version players see, as src/nx/build_version.h: 3.0 from build 191, one step per build
+          if [ "$build" -ge 191 ]; then step=$((build - 191)); ver="$((3 + step / 10)).$((step % 10))"
+          else ver=$(printf '%d.%02d' "$((1 + build / 100))" "$((build % 100))"); fi
+          display="PS4NX Odin test $build"
+          echo "DQP_NX_VERSION=$ver" >> "$GITHUB_ENV"
+          echo "DQP_NX_DISPLAY=$display" >> "$GITHUB_ENV"
+          bash tools/build_nx.sh
+          ccache -s || true
+          ls -la build-nx/bin/*.elf build-nx/*.nro
+      - name: Build installer
+        run: |
+          export PATH=$DEVKITPRO/tools/bin:$PATH
+          mkdir -p installer/romfs/runtime
+          elf2nso build-nx/bin/dragons_crown_pro.elf installer/romfs/runtime/main
+          npdmtool installer/runtime_npdm/ps4nx.json installer/romfs/runtime/main.npdm
+          cp installer/runtime_nx.ini installer/romfs/runtime/nx.ini
+          mkdir -p installer/third_party
+          git clone --depth 1 --branch v0.8.3 https://github.com/Cyan4973/xxHash.git installer/third_party/xxhash
+          command -v g++ >/dev/null || (apt-get update && apt-get install -y g++)
+          g++ -std=c++20 -O2 -Iinstaller/third_party/xxhash installer/tests/test_texprep.cpp installer/source/texprep_codec.cpp -o /tmp/test-texprep
+          /tmp/test-texprep
+          make -C installer -j4
+          mkdir -p out
+          cp "installer/Dragons Crown Nx _installer.nro" out/
+          cp build-nx/dragons_crown_pro.nro out/ps4nx_runtime.nro
+          # The installed NSP's exefs/main alone: an update without rebuilding the NSP
+          # (sdmc:/atmosphere/contents/<title id>/exefs/main).
+          cp installer/romfs/runtime/main out/main
+          cp installer/romfs/runtime/main.npdm out/main.npdm
+          python3 - <<'PYZIP'
+          import os, zipfile
+          import struct
+          from pathlib import Path
+          installer = Path("out/Dragons Crown Nx _installer.nro")
+          with installer.open("rb") as f:
+              f.seek(0x18)
+              aset = struct.unpack("<I", f.read(4))[0]
+              f.seek(aset)
+              assert f.read(4) == b"ASET"
+              f.seek(aset + 0x08)
+              icon_offset, icon_size = struct.unpack("<QQ", f.read(16))
+              f.seek(aset + icon_offset)
+              assert f.read(icon_size) == Path("installer/icon.jpg").read_bytes()
+              f.seek(aset + 0x18)
+              offset, size = struct.unpack("<QQ", f.read(16))
+              assert size >= 0x300
+              f.seek(aset + offset)
+              assert f.read(0x200).split(b"\0", 1)[0] == b"Dragons Crown Nx"
+              f.seek(aset + offset + 0x3060)
+              assert f.read(16).split(b"\0", 1)[0] == b"1.0"
+          with zipfile.ZipFile("out/Dragons_Crown_Nx_installer.zip", "w", zipfile.ZIP_DEFLATED) as bundle:
+              bundle.write(installer, "switch/" + installer.name)
+          version = os.environ["DQP_NX_VERSION"]
+          with zipfile.ZipFile(f"out/PS4NX_Odin_test_main.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+              archive.write("out/main", "atmosphere/contents/01C9940001E42000/exefs/main")
+          PYZIP
+          # Symbols for reading crash.log addresses (main+0x...); not needed to play.
+          aarch64-none-elf-objcopy --only-keep-debug build-nx/bin/dragons_crown_pro.elf out/ps4nx_runtime_symbols.elf 2>/dev/null \
+            || cp build-nx/bin/dragons_crown_pro.elf out/ps4nx_runtime_symbols.elf
+          gzip -9 out/ps4nx_runtime_symbols.elf
+          cp installer/ps4nx_installer.elf out/ps4nx_installer_symbols.elf && gzip -9 out/ps4nx_installer_symbols.elf
+          ls -la out installer/romfs/runtime
+      - name: Verify build and prepare manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(head -c 4 out/main)" = NSO0
+          test "$(head -c 4 out/main.npdm)" = META
+          test "$(stat -c %s out/main)" -gt 1000000
+          (cd out && sha256sum main main.npdm > SHA256SUMS)
+          printf '%s\n' "$GITHUB_SHA" > out/SOURCE_COMMIT
+      - name: Release private experimental runtime
+        id: release
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ps4nx-odin-${{ github.run_number }}
+          name: PS4NX Odin compatibility test ${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          files: out/*
+          fail_on_unmatched_files: true
+      - name: Runtime artifact fallback
+        if: steps.release.outcome != 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: odin-runtime
+          path: out/
+          retention-days: 3
+
+  apk:
+    needs: [build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.10.2' }
+      - name: Mbed TLS
+        run: git clone --depth 1 --branch v3.6.2 --recurse-submodules --shallow-submodules https://github.com/Mbed-TLS/mbedtls.git android/app/src/main/cpp/mbedtls
+      - name: Download matching private runtime release
+        if: needs.build.outputs.release_published == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p runtime-input
+          TAG=ps4nx-odin-${{ github.run_number }}
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p main -p main.npdm -p SHA256SUMS -p SOURCE_COMMIT -D runtime-input
+      - name: Download matching runtime artifact
+        if: needs.build.outputs.release_published != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: odin-runtime
+          path: runtime-input
+      - name: Verify and bundle exact runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(cat runtime-input/SOURCE_COMMIT)" = "$GITHUB_SHA"
+          (cd runtime-input && sha256sum -c SHA256SUMS)
+          test "$(head -c 4 runtime-input/main)" = NSO0
+          test "$(head -c 4 runtime-input/main.npdm)" = META
+          A=android/app/src/main/assets
+          mkdir -p "$A/runtime" "$A/prompts" "$A/splash" "$A/covers"
+          cp runtime-input/main runtime-input/main.npdm "$A/runtime/"
+          cp installer/runtime_nx.ini "$A/runtime/nx.ini"
+          cp installer/romfs/prompts/*.pxcpk "$A/prompts/"
+          cp installer/romfs/splash/*.jpg "$A/splash/"
+          cp installer/romfs/covers/*.jpg "$A/covers/"
+      - name: Build APK
+        env:
+          PS4NX_VERSION_CODE: ${{ github.run_number }}
+        run: |
+          gradle -p android --no-daemon assembleRelease
+          cp android/app/build/outputs/apk/release/app-release.apk PS4NX_Odin_Android.apk
+          ls -la PS4NX_Odin_Android.apk
+          unzip -p PS4NX_Odin_Android.apk assets/runtime/main | cmp - runtime-input/main
+          unzip -p PS4NX_Odin_Android.apk assets/runtime/main.npdm | cmp - runtime-input/main.npdm
+      - name: Attach APK to matching release
+        if: needs.build.outputs.release_published == 'true'
+        id: apk_release
+        continue-on-error: true
+        run: gh release upload "ps4nx-odin-${{ github.run_number }}" PS4NX_Odin_Android.apk --repo "$GITHUB_REPOSITORY"
+      - name: APK artifact fallback
+        if: needs.build.outputs.release_published != 'true' || steps.apk_release.outcome != 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PS4NX-Odin-Android
+          path: PS4NX_Odin_Android.apk
+          retention-days: 3

@@ -1,0 +1,30 @@
+# Fast compile check of the installer alone (stub runtime), so installer changes don't wait for the 16-minute runtime build.
+name: PS4NX installer check
+on:
+  push:
+    branches: [ps4-nx-porter]
+    paths: ['installer/**', 'src/texhalf_codec.h', 'launcher/game_texture.*', '.github/workflows/installer-check.yml']
+  workflow_dispatch:
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    container:
+      image: devkitpro/devkita64:latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build installer with a stub runtime
+        run: |
+          dkp-pacman -S --needed --noconfirm switch-pkg-config switch-freetype switch-harfbuzz switch-mbedtls switch-zlib switch-bzip2 switch-libpng || true
+          export PATH=$DEVKITPRO/tools/bin:$PATH
+          mkdir -p installer/romfs/runtime
+          echo stub > installer/romfs/runtime/main
+          npdmtool installer/runtime_npdm/ps4nx.json installer/romfs/runtime/main.npdm
+          command -v git >/dev/null || (apt-get update && apt-get install -y git ca-certificates)
+          mkdir -p installer/third_party
+          git clone --depth 1 --branch v0.8.3 https://github.com/Cyan4973/xxHash.git installer/third_party/xxhash
+          command -v g++ >/dev/null || (apt-get update && apt-get install -y g++)
+          g++ -std=c++20 -O2 -Iinstaller/third_party/xxhash installer/tests/test_texprep.cpp installer/source/texprep_codec.cpp -o /tmp/test-texprep
+          /tmp/test-texprep
+          make -C installer -j4
+          ls -la installer/*.nro
