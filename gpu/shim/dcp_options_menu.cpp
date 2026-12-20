@@ -3285,6 +3285,33 @@ ImTextureData* IllustratedMenuTexture() {
     return texture;
 }
 
+extern "C" int runtime_file_translate(const char* guest, char* out, size_t size);
+// PS4NX, other titles (Odin Sphere ...): the game's own PS4 background picture (sce_sys/pic1.png, else pic0.png) behind
+// the menu frame, in place of the Dragon's Crown characters.
+ImTextureData* GameBackdropTexture() {
+    static ImTextureData* const texture=[]() -> ImTextureData* {
+        for (const char* guest : {"/app0/sce_sys/pic1.png", "/app0/sce_sys/pic0.png"}) {
+            char host[1024];
+            if (runtime_file_translate(guest, host, sizeof host) != 0) continue;
+            std::ifstream file(host, std::ios::binary | std::ios::ate);
+            const auto bytes = file.tellg();
+            if (bytes <= 0 || bytes > 16 * 1024 * 1024) continue;
+            std::vector<unsigned char> png(static_cast<size_t>(bytes));
+            file.seekg(0);
+            if (!file.read(reinterpret_cast<char*>(png.data()), bytes)) continue;
+            DcpPng::Image image;
+            if (!DcpPng::DecodeRgba(png.data(), png.size(), image) || image.width <= 0 || image.height <= 0) continue;
+            auto* t=IM_NEW(ImTextureData)();
+            t->Create(ImTextureFormat_RGBA32,image.width,image.height);
+            std::memcpy(t->GetPixels(),image.rgba.data(),image.rgba.size());
+            ImGui::RegisterUserTexture(t);
+            return t;
+        }
+        return nullptr;
+    }();
+    return texture;
+}
+
 const char* EmptyFriendsMessage(const RuntimeOnlineSocial& social) {
     if (!social.enabled) return dcp::Tr("Turn Online play On, then restart the game.");
     if (social.link == RUNTIME_ONLINE_LINK_UNREACHABLE)
@@ -3303,7 +3330,22 @@ void DrawIllustratedMenu(ImTextureData* texture,const CheatRows& cheats,const Dc
     const auto point=[&](float x,float y) { return ImVec2(offset.x+x*scale,offset.y+y*scale); };
     auto* bg=ImGui::GetBackgroundDrawList();
     bg->AddRectFilled({0,0},screen,IM_COL32(16,11,9,255));
-    bg->AddImage(texture->GetTexRef(),offset,point(1536,864));
+    if (GenericTitle()) {
+        // Not Dragon's Crown: the game's own picture, darkened, and only the middle of the illustration (the gold frame
+        // without the Amazon and the Sorceress at its sides).
+        if (auto* art=GameBackdropTexture()) {
+            const float fit=std::max(screen.x/art->Width,screen.y/art->Height);
+            const ImVec2 size(art->Width*fit,art->Height*fit);
+            const ImVec2 at((screen.x-size.x)*.5f,(screen.y-size.y)*.5f);
+            bg->AddImage(art->GetTexRef(),at,{at.x+size.x,at.y+size.y});
+            bg->AddRectFilled({0,0},screen,IM_COL32(10,7,6,175));
+        }
+        bg->AddImage(texture->GetTexRef(),point(326,0),point(1210,864),{326.f/1536.f,0.f},{1210.f/1536.f,1.f});
+        // The Sorceress's skirt reaches over the frame's right border: a clean stretch of that border above covers it.
+        bg->AddImage(texture->GetTexRef(),point(1168,495),point(1210,705),{1168.f/1536.f,320.f/864.f},{1210.f/1536.f,500.f/864.f});
+    } else {
+        bg->AddImage(texture->GetTexRef(),offset,point(1536,864));
+    }
     // Sample the empty interior at the same height to cover the baked lettering.
     bg->AddImage(texture->GetTexRef(),point(710,66),point(825,120),
                  {696.f/1536.f,66.f/864.f},{708.f/1536.f,120.f/864.f});
