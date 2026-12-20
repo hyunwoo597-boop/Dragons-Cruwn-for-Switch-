@@ -230,8 +230,8 @@ static int send_zip(int fd, const LogFile *files, int count) {
     char head[320];
     snprintf(head, sizeof head,
              "HTTP/1.0 200 OK\r\nContent-Type: application/zip\r\nContent-Length: %ld\r\n"
-             "Content-Disposition: attachment; filename=\"dqp_logs.zip\"\r\nConnection: close\r\n\r\n",
-             total);
+             "Content-Disposition: attachment; filename=\"%s\"\r\nConnection: close\r\n\r\n",
+             total, odin_title() ? "odin_sphere_logs.zip" : "dqp_logs.zip");
     if (!send_text(fd, head)) return 0;
     uint32_t offset[kMaxFiles];
     uint32_t at = 0;
@@ -282,6 +282,19 @@ static int send_zip(int fd, const LogFile *files, int count) {
     return send_all(fd, e, sizeof e);
 }
 
+/* PS4NX: Odin Sphere's logs (the runtime writes dragons_crown_pro_NNN.log for every game): shown and saved under its
+ * own name. */
+static int odin_title(void) {
+    const char *root = nx_platform_root();
+    return root && strstr(root, "CUSA03873") != NULL;
+}
+static const char *shown_name(const char *name, char *buf, size_t size) {
+    static const char prefix[] = "dragons_crown_pro_";
+    if (!odin_title() || strncmp(name, prefix, sizeof prefix - 1)) return name;
+    snprintf(buf, size, "odin_sphere_%s", name + sizeof prefix - 1);
+    return buf;
+}
+
 static void send_index(int fd, const LogFile *files, int count) {
     static char page[8192];
     size_t used = 0;
@@ -294,7 +307,8 @@ static void send_index(int fd, const LogFile *files, int count) {
         "color:#f2e6cc;text-decoration:none}a.f b{display:block;font-size:16px}a.f span{font-size:13px;color:#bfae8c}"
         "a.z{display:block;text-align:center;background:#3c6e3e;color:#fff;border-radius:10px;padding:14px;"
         "font-size:16px;font-weight:bold;text-decoration:none;margin:16px 0}</style></head><body>"
-        "<h1>드래곤즈 크라운 로그 파일</h1><p>눌러서 받으세요. 멈추거나 튕긴 판은 보통 두 번째 줄(바로 이전 판)이에요.</p>");
+        "<h1>%s 로그 파일</h1><p>눌러서 받으세요. 멈추거나 튕긴 판은 보통 두 번째 줄(바로 이전 판)이에요.</p>",
+        odin_title() ? "오딘스피어" : "드래곤즈 크라운");
     ADD("<a class=\"z\" href=\"/%s/all.zip\">최근 로그 전부 받기 (zip)</a>", g_code);
     int run = 0;
     for (int i = 0; i < count; ++i) {
@@ -304,8 +318,9 @@ static void send_index(int fd, const LogFile *files, int count) {
         char when[32] = "";
         struct tm tmv;
         if (localtime_r(&files[i].mtime, &tmv) && tmv.tm_year >= 100) strftime(when, sizeof when, "%m-%d %H:%M", &tmv);
+        char shown[96];
         ADD("<a class=\"f\" href=\"/%s/f/%s\"><b>%s</b><span>%s · %ld KB%s%s</span></a>", g_code, files[i].name,
-            files[i].name, note, (files[i].size + 1023) / 1024, when[0] ? " · " : "", when);
+            shown_name(files[i].name, shown, sizeof shown), note, (files[i].size + 1023) / 1024, when[0] ? " · " : "", when);
     }
     ADD("</body></html>");
 #undef ADD
@@ -1124,11 +1139,11 @@ static void handle(int fd) {
     if (!strncmp(rest, "f/", 2)) {
         for (int i = 0; i < count; ++i) {
             if (strcmp(rest + 2, files[i].name)) continue;
-            char head[320];
+            char head[320], shown[96];
             snprintf(head, sizeof head,
                      "HTTP/1.0 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %ld\r\n"
                      "Content-Disposition: attachment; filename=\"%.63s\"\r\nConnection: close\r\n\r\n",
-                     files[i].size, files[i].name);
+                     files[i].size, shown_name(files[i].name, shown, sizeof shown));
             if (send_text(fd, head) && stream_file(files[i].path, files[i].size, fd, NULL) == files[i].size) {
                 pthread_mutex_lock(&g_lock);
                 ++g_downloads;
