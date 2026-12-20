@@ -267,7 +267,7 @@ bool VisibleFriend(const DcpOptions::OnlineRow& row) {
 // PS4NX: another PS4 title than Dragon's Crown Pro (Odin Sphere ...). The menu keeps only what applies to any game:
 // no online, rankings, trophies, friends or lobby pages and no Dragon's Crown rows.
 bool GenericTitle() { return !(DcpSettings::Get().features.load() & DcpSettings::DcpTitle); }
-constexpr std::array kGenericSettingsTabs{Page::Graphics, Page::Controls};
+constexpr std::array kGenericSettingsTabs{Page::Controls};
 std::span<const Page> SettingsTabs() {
     if (GenericTitle()) return kGenericSettingsTabs;
     return DcpOptions::kSettingsTabs;
@@ -587,6 +587,30 @@ std::vector<RowRef> RowsOf(Page page, const CheatRows& cheats) {
     std::vector<RowRef> rows;
 #ifdef DCP_SWITCH_OPENGL_ONLY
 #ifdef __SWITCH__
+    if (GenericTitle()) {
+        // PS4NX, other titles (Odin Sphere ...): Settings = face buttons, rumble, button icons;
+        // System = log recording, boost, restart, menu language.
+        const auto nx = [&](std::string_view key) {
+            for (size_t i = 0; i < DcpOptions::kNxSettings.size(); ++i)
+                if (key == DcpOptions::kNxSettings[i].env_key) rows.push_back({Kind::NxSetting, i});
+        };
+        if (page == Page::Settings) {
+            nx("PAD_MAP");
+            rows.push_back({Kind::Setting, size_t(DcpOptions::Id::ControllerRumble)});
+            rows.push_back({Kind::Prompts, 0});
+        } else if (page == Page::Switch) {
+            rows.push_back({Kind::LogRecording, 0});
+            const char* recording = std::getenv("DCP_LOG_RECORDING");
+            if (recording && std::strcmp(recording, "1") == 0) {
+                rows.push_back({Kind::LogShare, 0});
+                rows.push_back({Kind::DeleteLogs, 0});
+            }
+            nx("NX_BOOST");
+            rows.push_back({Kind::Restart, 0});
+            rows.push_back({Kind::UiLanguage, 0});
+        }
+        return rows;
+    }
     if (page == Page::Settings) page = SettingsSection();
     if (page == Page::Rankings) {
         for (size_t i=0; i<std::size(board_titles); ++i) rows.push_back({Kind::Leaderboard,i});
