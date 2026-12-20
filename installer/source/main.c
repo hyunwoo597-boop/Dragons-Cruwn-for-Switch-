@@ -168,6 +168,12 @@ static time_t g_started;
 static px_prompt_patch g_prompts, g_manual;
 static int g_prompts_avail, g_use_switch_prompts, g_manual_avail;
 static int g_show_qr; /* \uE0F0: the Discord QR code over the screen */
+static int is_dcp_title(const char *id) {
+    static const char *const dcp[] = {"CUSA10209", "CUSA07001", "CUSA10454", "CUSA10487"};
+    for (size_t i = 0; i < sizeof dcp / sizeof dcp[0]; ++i) if (!strcmp(id, dcp[i])) return 1;
+    return 0;
+}
+
 static char g_prompts_note[256];
 
 static void progress(void *u, int phase, uint64_t done, uint64_t total) {
@@ -628,12 +634,6 @@ static void draw_discord_qr(void) {
     const char *url = "discord.gg/p5gKGcvuP";
     ui_text((UI_W - ui_text_width(24, url)) / 2, y0 + box + 14, 24, C_MUTE, url, 0);
     footer(T("\uE0F0 / \uE0E1 닫기"));
-}
-
-static int is_dcp_title(const char *id) {
-    static const char *const dcp[] = {"CUSA10209", "CUSA07001", "CUSA10454", "CUSA10487"};
-    for (size_t i = 0; i < sizeof dcp / sizeof dcp[0]; ++i) if (!strcmp(id, dcp[i])) return 1;
-    return 0;
 }
 
 static void draw_missing(int top) {
