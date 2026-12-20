@@ -596,6 +596,8 @@ std::vector<RowRef> RowsOf(Page page, const CheatRows& cheats) {
                 if (key == DcpOptions::kNxSettings[i].env_key) rows.push_back({Kind::NxSetting, i});
         };
         if (page == Page::Settings) {
+            // Frame rate in a corner (not kept over a restart): to tell whether the GPU or the CPU sets the pace.
+            rows.push_back({Kind::Setting, size_t(DcpOptions::Id::FrameCounter)});
             nx("PAD_MAP");
             rows.push_back({Kind::Setting, size_t(DcpOptions::Id::ControllerRumble)});
             rows.push_back({Kind::Prompts, 0});
