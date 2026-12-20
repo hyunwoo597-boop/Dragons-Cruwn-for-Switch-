@@ -1603,6 +1603,25 @@ bool IsEnabledChoice(std::span<const DcpOptions::Choice> choices, const std::str
 #include "switch_leaderboard.inl"
 #include "multiplayer_room.inl"
 
+// PS4NX: one earned trophy's name and grade (1 platinum .. 4 bronze). Dragon's Crown Pro uses its own Korean table;
+// another title (Odin Sphere ...) the names and grades of its own trophy file.
+struct LocalTrophy { std::string name; int grade = 0; };
+LocalTrophy LocalTrophyInfo(int id) {
+    if (!GenericTitle()) {
+        const auto* entry = BoardTrophyById(id);
+        return entry ? LocalTrophy{entry->name, entry->grade} : LocalTrophy{};
+    }
+    char name[256] = "";
+    int grade = 0;
+    trophy_runtime_board_metadata(id, name, sizeof name, &grade);
+    if (grade < 1 || grade > 4) grade = 4;
+    return {name[0] ? name : "트로피", grade};
+}
+unsigned LocalTrophyTotal() {
+    if (!GenericTitle()) return kBoardTrophyCount;
+    return std::max<unsigned>(trophy_runtime_board_total(), unsigned(local_trophies.size()));
+}
+
 void RefreshLocalTrophies(bool force) {
     static std::chrono::steady_clock::time_point last{};
     const auto now=std::chrono::steady_clock::now();
@@ -1611,7 +1630,7 @@ void RefreshLocalTrophies(bool force) {
     uint8_t ids[128]{};
     const unsigned n=std::min(128u,trophy_runtime_board_ids(ids));
     local_trophies.clear();
-    for(unsigned i=0;i<n;++i) if(BoardTrophyById(ids[i])) local_trophies.push_back(ids[i]);
+    for(unsigned i=0;i<n;++i) if(GenericTitle() || BoardTrophyById(ids[i])) local_trophies.push_back(ids[i]);
     std::sort(local_trophies.begin(),local_trophies.end());
     local_trophies.erase(std::unique(local_trophies.begin(),local_trophies.end()),local_trophies.end());
     local_trophy_page=std::clamp(local_trophy_page,0,std::max(0,(int(local_trophies.size())-1)/kLocalTrophiesPerPage));
@@ -1626,16 +1645,17 @@ void DrawLocalTrophies(float em,float height) {
     const ImU32 colors[]={IM_COL32(225,225,225,255),IM_COL32(167,220,239,255),IM_COL32(233,196,93,255),IM_COL32(197,203,215,255),IM_COL32(199,140,94,255)};
     const char* grades[]={"트로피","플래티넘","골드","실버","브론즈"};
     int counts[5]{};
-    for(int id:local_trophies) ++counts[BoardTrophyById(id)->grade];
+    for(int id:local_trophies) ++counts[LocalTrophyInfo(id).grade];
+    const unsigned total=std::max(1u,LocalTrophyTotal());
     auto center=[&](float y,float size,ImU32 col,const std::string& t) {
         const float tw=font->CalcTextSizeA(size,FLT_MAX,0,t.c_str()).x;
         draw->AddText(font,size,{at.x+(w-tw)*.5f,y},col,t.c_str());
     };
     const unsigned count=unsigned(local_trophies.size());
-    center(at.y+em*.12f,em*1.10f,kMenuIvory,"획득한 트로피   "+std::to_string(count)+" / "+std::to_string(kBoardTrophyCount)+"   ("+std::to_string(count*100/kBoardTrophyCount)+"%)");
+    center(at.y+em*.12f,em*1.10f,kMenuIvory,"획득한 트로피   "+std::to_string(count)+" / "+std::to_string(total)+"   ("+std::to_string(count*100/total)+"%)");
     const float barx=at.x+w*.08f, barw=w*.84f, bary=at.y+em*1.45f;
     draw->AddRectFilled({barx,bary},{barx+barw,bary+em*.23f},IM_COL32(55,49,45,255),em*.10f);
-    if(count) draw->AddRectFilled({barx,bary},{barx+barw*count/kBoardTrophyCount,bary+em*.23f},kMenuGold,em*.10f);
+    if(count) draw->AddRectFilled({barx,bary},{barx+barw*std::min(count,total)/total,bary+em*.23f},kMenuGold,em*.10f);
     const float cellw=(w-em*.6f)/4.f;
     for(int g=1;g<=4;++g) {
         std::string text=std::string(grades[g])+" "+std::to_string(counts[g]);
@@ -1652,7 +1672,8 @@ void DrawLocalTrophies(float em,float height) {
         const int pos=local_trophy_page*kLocalTrophiesPerPage+i;
         if(pos>=int(count)) break;
         const int id=local_trophies[pos];
-        const auto* entry=BoardTrophyById(id);
+        const LocalTrophy info=LocalTrophyInfo(id);
+        const auto* entry=&info;
         const int in_row=std::min(3,int(count)-local_trophy_page*kLocalTrophiesPerPage-(i/3)*3);
         const float row_width=in_row*tilew+(in_row-1)*gap;
         const float x=at.x+(w-row_width)*.5f+(i%3)*(tilew+gap), y=top+(i/3)*(tileh+gap);
@@ -1678,10 +1699,10 @@ void DrawLocalTrophies(float em,float height) {
         }
         const float avail=std::max(1.f,tilew-em*.45f);
         float nameSize=nameSizeMax;
-        while(nameSize>em*.65f && font->CalcTextSizeA(nameSize,FLT_MAX,0,entry->name).x>avail) nameSize-=em*.04f;
-        const float nameWidth=font->CalcTextSizeA(nameSize,FLT_MAX,0,entry->name).x;
+        while(nameSize>em*.65f && font->CalcTextSizeA(nameSize,FLT_MAX,0,entry->name.c_str()).x>avail) nameSize-=em*.04f;
+        const float nameWidth=font->CalcTextSizeA(nameSize,FLT_MAX,0,entry->name.c_str()).x;
         const ImVec4 clip(x+em*.14f,nameY,x+tilew-em*.14f,gradeY);
-        draw->AddText(font,nameSize,{x+(tilew-nameWidth)*.5f,nameY},kMenuIvory,entry->name,nullptr,0,&clip);
+        draw->AddText(font,nameSize,{x+(tilew-nameWidth)*.5f,nameY},kMenuIvory,entry->name.c_str(),nullptr,0,&clip);
         const float gradeWidth=font->CalcTextSizeA(gradeSize,FLT_MAX,0,grades[entry->grade]).x;
         draw->AddText(font,gradeSize,{x+(tilew-gradeWidth)*.5f,gradeY},tint,grades[entry->grade]);
     }
@@ -3631,12 +3652,12 @@ void DrawTrophyNotice(int id, float elapsed) {
     const float x=screen.x-w-20.f*k+(1.f-a)*36.f*k, y=22.f*k;
     auto* d=ImGui::GetForegroundDrawList();
     auto c=[a](int r,int g,int b,int alpha=255){return IM_COL32(r,g,b,int(alpha*a));};
-    const auto* entry=BoardTrophyById(id);
-    const int grade=entry?entry->grade:0;
+    const LocalTrophy info=LocalTrophyInfo(id); // the running game's own trophy, not always Dragon's Crown's
+    const int grade=info.grade;
     const int rgb[5][3]={{220,220,220},{167,220,239},{233,196,93},{197,203,215},{199,140,94}};
     const ImU32 tint=c(rgb[grade][0],rgb[grade][1],rgb[grade][2]);
     const char* grades[]={"트로피","플래티넘 트로피","골드 트로피","실버 트로피","브론즈 트로피"};
-    const char* name=entry?entry->name:"새로운 트로피";
+    const char* name=info.name.empty()?"새로운 트로피":info.name.c_str();
     d->AddRectFilled({x+3*k,y+4*k},{x+w+3*k,y+h+4*k},c(0,0,0,105),8*k);
     d->AddRectFilled({x,y},{x+w,y+h},c(19,23,32,242),8*k);
     d->AddRect({x,y},{x+w,y+h},c(192,167,120,210),8*k,0,1.4f*k);
@@ -3696,6 +3717,7 @@ Result Frame(const CheatRows& cheats) {
 #if defined(__SWITCH__) && defined(DCP_SWITCH_OPENGL_ONLY)
     if (GenericTitle()) {
         pages = {};
+        pages.pages[pages.count++] = Page::Trophies;
         pages.pages[pages.count++] = Page::Settings;
         pages.pages[pages.count++] = Page::Switch;
     }
