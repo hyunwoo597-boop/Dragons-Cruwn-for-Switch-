@@ -486,6 +486,7 @@ Not available	사용 불가
 No release published yet	아직 배포된 버전이 없어요
 The release has no valid version.txt	배포 정보(version.txt)가 올바르지 않아요
 Could not write to the SD card	SD카드에 쓸 수 없어요
+Could not find this game's folder on the SD card	이 게임 폴더를 SD카드에서 찾지 못했어요
 The download was damaged; try again	받은 파일이 손상됐어요. 다시 시도해 주세요
 Could not replace the file on the SD card	SD카드의 파일을 바꾸지 못했어요
 Download interrupted	다운로드가 중간에 끊겼어요

@@ -142,6 +142,7 @@ using DcpOptions::Page;
 
 // Keep the legacy ps4nx-N tag for update matching; show the requested DQP-NX name to players.
 std::string DisplayPatchVersion(const char* tag) {
+    if (tag && std::strncmp(tag, "ps4nx-odin-", 11) == 0) return std::string("PS4NX Odin ") + (tag + 11);
     char shown[24];
     if (!ps4nx_version_text(tag, shown, sizeof shown)) return tag ? tag : "";
     return std::string("DQP-NX ") + shown;
@@ -608,6 +609,7 @@ std::vector<RowRef> RowsOf(Page page, const CheatRows& cheats) {
                 rows.push_back({Kind::DeleteLogs, 0});
             }
             nx("NX_BOOST");
+            rows.push_back({Kind::Update, 0}); // Odin Sphere's own update channel (self_update.cpp)
             rows.push_back({Kind::Restart, 0});
             rows.push_back({Kind::UiLanguage, 0});
         }

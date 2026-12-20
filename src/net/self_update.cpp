@@ -43,6 +43,23 @@ namespace {
 // Experimental Odin builds must never write to the Dragon\'s Crown update target.
 constexpr const char* kRepo = "https://raw.githubusercontent.com/hyunwoo597-boop/Dragons-Cruwn-for-Switch-/main/";
 constexpr const char* kTarget = "sdmc:/atmosphere/contents/01C9940004FC2000/exefs/main";
+// PS4NX: Odin Sphere builds (tag ps4nx-odin-N) update from their own branch, into their own title's folder only.
+constexpr const char* kOdinRepo = "https://raw.githubusercontent.com/hyunwoo597-boop/Dragons-Cruwn-for-Switch-/odin-update/";
+std::atomic<bool> odin{false};
+std::string Repo() { return odin.load() ? kOdinRepo : kRepo; }
+// The running title's exefs/main: the folder the installer used for this game, whatever its title ID.
+std::string Target() {
+    if (!odin.load()) return kTarget;
+#ifdef __SWITCH__
+    u64 id = 0;
+    if (R_SUCCEEDED(svcGetInfo(&id, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0)) && id && id != 0x01C9940004FC2000ull) {
+        char path[96];
+        std::snprintf(path, sizeof path, "sdmc:/atmosphere/contents/%016llX/exefs/main", (unsigned long long)id);
+        return path;
+    }
+#endif
+    return {};
+}
 
 std::mutex mutex;
 std::atomic<int> state{SELF_UPDATE_IDLE};
@@ -324,9 +341,12 @@ std::string Hex(const unsigned char* d, size_t n) {
 
 // CI uses monotonically increasing numeric tags, independent of the displayed product version.
 bool BuildNumber(const std::string& tag, unsigned long long* number) {
-    if (tag.rfind("ps4nx-", 0) != 0 || tag.size() <= 6 || tag.size() > 15) return false;
+    // Dragon's Crown: ps4nx-N; Odin Sphere: ps4nx-odin-N (each compared only with its own channel).
+    const size_t start = tag.rfind("ps4nx-odin-", 0) == 0 ? 11 : 6;
+    if (tag.rfind("ps4nx-", 0) != 0 || tag.size() <= start || tag.size() > start + 9) return false;
+    if ((start == 11) != odin.load()) return false;
     unsigned long long value = 0;
-    for (size_t i = 6; i < tag.size(); ++i) {
+    for (size_t i = start; i < tag.size(); ++i) {
         if (tag[i] < '0' || tag[i] > '9') return false;
         value = value * 10 + static_cast<unsigned>(tag[i] - '0');
     }
@@ -358,7 +378,7 @@ bool ParseManifest(const std::string& text, Manifest* result) {
 
 bool ReadManifest(Manifest* manifest, std::string* error) {
     std::string version;
-    if (!Get(std::string(kRepo) + "version.txt", [](uint64_t) {},
+    if (!Get(Repo() + "version.txt", [](uint64_t) {},
              [&](const unsigned char* d, size_t n) {
                  if (n >= 4096 || version.size() >= 4096 - n) return false;
                  version.append(reinterpret_cast<const char*>(d), n);
@@ -389,6 +409,12 @@ void Run(std::string current) {
     }
     const std::string& tag = manifest.tag;
     const unsigned long long size = manifest.size;
+    const std::string target_path = Target();
+    if (target_path.empty()) {
+        Finish(SELF_UPDATE_FAILED, "Could not find this game's folder on the SD card");
+        return;
+    }
+    const char* kTarget = target_path.c_str();
     std::error_code dir_error;
     std::filesystem::create_directories(std::filesystem::path(kTarget).parent_path(), dir_error);
     if (dir_error) {
@@ -412,7 +438,7 @@ void Run(std::string current) {
     uint64_t got = 0;
     bool write_failed = false;
     // The digest-qualified URL avoids reusing a stale cached binary for a different manifest.
-    const bool ok = Get(std::string(kRepo) + "main?sha256=" + manifest.sha, [](uint64_t) {},
+    const bool ok = Get(Repo() + "main?sha256=" + manifest.sha, [](uint64_t) {},
                         [&](const unsigned char* d, size_t n) {
                             if (got > size || n > size - got) {
                                 error = "The download was damaged; try again";
@@ -498,7 +524,7 @@ void QuietCheck(std::string current) {
         known[0].store(installed >= manifest.build ? SELF_UPDATE_UP_TO_DATE : SELF_UPDATE_AVAILABLE);
     }
 #ifdef __SWITCH__
-    const std::string boot = FileHash("romfs:/game/boot.bin");
+    const std::string boot = odin.load() ? std::string() : FileHash("romfs:/game/boot.bin");
     if (boot == kBootSha) known[1].store(SELF_UPDATE_UP_TO_DATE);
     else if (boot == kBaseSha) known[1].store(SELF_UPDATE_AVAILABLE);
 #endif
@@ -514,7 +540,8 @@ extern "C" void self_update_start(const char* current_tag, int game_data) {
     std::scoped_lock lock{mutex};
     if (running) return;
     active_kind=game_data;
-    if (current_tag && std::strncmp(current_tag, "ps4nx-odin-", 11) == 0) {
+    odin.store(current_tag && std::strncmp(current_tag, "ps4nx-odin-", 11) == 0);
+    if (odin.load() && game_data) { // the 1.02 game data is Dragon's Crown's
         percent.store(0);
         detail.clear();
         state.store(SELF_UPDATE_NOT_INSTALLED);
@@ -548,7 +575,7 @@ extern "C" void self_update_start(const char* current_tag, int game_data) {
 }
 
 extern "C" void self_update_quiet_check(const char* current_tag) {
-    if (current_tag && std::strncmp(current_tag, "ps4nx-odin-", 11) == 0) return;
+    odin.store(current_tag && std::strncmp(current_tag, "ps4nx-odin-", 11) == 0);
 #if defined(DCP_NET_MBEDTLS) && defined(__SWITCH__)
     std::scoped_lock lock{mutex};
     if (running || checked || !envIsNso()) return;

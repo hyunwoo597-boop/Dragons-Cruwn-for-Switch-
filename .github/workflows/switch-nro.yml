@@ -145,6 +145,22 @@ jobs:
           prerelease: true
           files: out/*
           fail_on_unmatched_files: true
+      - name: Publish Odin Sphere update channel (odin-update branch, read by the game's Check for updates)
+        if: steps.release.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/odin-update"
+          rm -rf "$d" && mkdir -p "$d"
+          cp out/main "$d/main"
+          printf 'ps4nx-odin-%s\n%s\n%s\n' "${{ github.run_number }}" "$(stat -c %s out/main)" \
+            "$(sha256sum out/main | cut -d' ' -f1)" > "$d/version.txt"
+          cd "$d"
+          git init -q
+          git checkout -q -b odin-update
+          git add main version.txt
+          git -c user.name=hyunwoo597-boop -c user.email=hyunwoo597@gmail.com commit -qm "Odin Sphere update ps4nx-odin-${{ github.run_number }}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" odin-update
       - name: Runtime artifact fallback
         if: steps.release.outcome != 'success'
         uses: actions/upload-artifact@v4
