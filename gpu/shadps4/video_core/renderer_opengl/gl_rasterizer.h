@@ -247,8 +247,9 @@ private:
     std::vector<u32> expanded_indices;
     std::vector<std::array<u32, 4>> rect_input_table;
     u64 vertex_reach{}; ///< the last vertex every attribute of this draw can name inside the ring
-    // These tables black out the picture on Direct3D 11.
-    static constexpr bool indexed_rect_tables = false;
+    // These tables black out the picture on Direct3D 11 (ANGLE on Windows). PS4NX: on Switch (Mesa) they are used
+    // for other titles than Dragon's Crown, which never draws indexed rectangle lists: Odin Sphere's notice screen does.
+    static bool IndexedRectTables();
     std::unordered_set<std::string> reported;
     std::unordered_set<const char*> reported_literals;
     u64 draws{};

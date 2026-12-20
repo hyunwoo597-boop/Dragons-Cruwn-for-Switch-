@@ -1298,6 +1298,14 @@ void Rasterizer::ApplyBlend(const GraphicsProgram& program, const AttachedTarget
     }
 }
 
+bool Rasterizer::IndexedRectTables() {
+#ifdef __SWITCH__
+    return !(DcpSettings::Get().features.load() & DcpSettings::DcpTitle);
+#else
+    return false;
+#endif
+}
+
 void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedDraw*) {
 #ifdef __SWITCH__
     struct DrawScope {
@@ -1311,7 +1319,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
     }
     const auto& regs = liverpool->regs;
     const bool rect_list = gles && regs.primitive_type == AmdGpu::PrimitiveType::RectList;
-    const bool rect_tables = RectListUsesTables(rect_list, is_indexed, indexed_rect_tables);
+    const bool rect_tables = RectListUsesTables(rect_list, is_indexed, IndexedRectTables());
 #ifdef __SWITCH__
     const u64 t_shd = NxTick();
 #endif
