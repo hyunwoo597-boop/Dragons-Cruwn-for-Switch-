@@ -167,6 +167,7 @@ static uint64_t g_free_space;
 static time_t g_started;
 static px_prompt_patch g_prompts, g_manual;
 static int g_prompts_avail, g_use_switch_prompts, g_manual_avail;
+static int g_show_qr; /* \uE0F0: the Discord QR code over the screen */
 static char g_prompts_note[256];
 
 static void progress(void *u, int phase, uint64_t done, uint64_t total) {
@@ -572,7 +573,7 @@ static void draw_list(int sel, int top, int applet) {
         else snprintf(info, sizeof info, "%s  v%s", e->title_id, e->ver);
         ui_text(156, y + 38, 18, C_MUTE, info, 760);
     }
-    footer(T("\uE0E0 선택    \uE0E3 새로고침    \uE0EF 종료"));
+    footer(T("\uE0E0 선택    \uE0E3 새로고침    \uE0F0 디스코드    \uE0EF 종료"));
 }
 
 static void draw_detail(void) {
@@ -606,11 +607,33 @@ static void draw_detail(void) {
         ui_text(48, 470, 24, C_MUTE, T("게임 안 버튼 표시: PS4 (이 게임/판용 스위치 버튼 그림은 아직 없어요)"), 0);
     ui_text(48, 510, 22, C_MUTE, T("\uE0E0 SD카드에 바로 설치해요 (NSP 파일은 만들지 않아요). 사인패치(sigpatches)가 필요해요."), 0);
     ui_text(48, 544, 22, C_MUTE, T("세이브와 설정은 sdmc:/switch/ps4nx/<타이틀ID>/ 에 저장돼요."), 0);
-    if (g_manual_avail)
+    if (g_manual_avail && is_dcp_title(g_game.title_id))
         ui_text(48, 580, 22, C_TEXT, T("설명서 조작 방법(스위치판): 이미 설치했다면 \uE0E5로 이것만 바로 적용할 수 있어요 (다시 설치 안 해도 돼요)."), UI_W - 96);
-    ui_text(48, 640, 22, C_MUTE, T("모드 만들기: \uE0E4로 캐릭터 파일(PLAYER/)을 sdmc:/ps4nx/mods/ 에 꺼낼 수 있어요."), UI_W - 96);
-    footer(g_prompts_avail ? T("\uE0E0 설치하기    \uE0E3 버튼 표시    \uE0E2 없는 함수    \uE0E1 뒤로")
-                           : T("\uE0E0 설치하기    \uE0E2 없는 함수 보기    \uE0E1 뒤로"));
+    footer(g_prompts_avail ? T("\uE0E0 설치하기    \uE0E3 버튼 표시    \uE0E2 없는 함수    \uE0F0 디스코드    \uE0E1 뒤로")
+                           : T("\uE0E0 설치하기    \uE0E2 없는 함수 보기    \uE0F0 디스코드    \uE0E1 뒤로"));
+}
+
+#include "discord_qr.h"
+/* The Discord invite as a QR code, over whatever screen is open. */
+static void draw_discord_qr(void) {
+    const int cell = 13, size = PX_DISCORD_QR_N * cell, quiet = cell * 3;
+    const int box = size + quiet * 2, x0 = (UI_W - box) / 2, y0 = (UI_H - box) / 2 - 24;
+    ui_rect(0, 0, UI_W, UI_H, RGB(10, 10, 14));
+    ui_rect(x0, y0, box, box, RGB(255, 255, 255));
+    for (int y = 0; y < PX_DISCORD_QR_N; ++y)
+        for (int x = 0; x < PX_DISCORD_QR_N; ++x)
+            if (kDiscordQr[y][x] == '#') ui_rect(x0 + quiet + x * cell, y0 + quiet + y * cell, cell, cell, RGB(0, 0, 0));
+    const char *title = T("디스코드");
+    ui_text((UI_W - ui_text_width(30, title)) / 2, y0 - 46, 30, C_TEXT, title, 0);
+    const char *url = "discord.gg/p5gKGcvuP";
+    ui_text((UI_W - ui_text_width(24, url)) / 2, y0 + box + 14, 24, C_MUTE, url, 0);
+    footer(T("\uE0F0 / \uE0E1 닫기"));
+}
+
+static int is_dcp_title(const char *id) {
+    static const char *const dcp[] = {"CUSA10209", "CUSA07001", "CUSA10454", "CUSA10487"};
+    for (size_t i = 0; i < sizeof dcp / sizeof dcp[0]; ++i) if (!strcmp(id, dcp[i])) return 1;
+    return 0;
 }
 
 static void draw_missing(int top) {
@@ -790,6 +813,15 @@ int main(int argc, char **argv) {
         if (!scanned) {
             ui_begin(C_BG); header(NULL); ui_text(64, 140, 28, C_TEXT, T("SD카드에서 게임을 찾는 중…"), 0); ui_end();
             scan(); scanned = 1; sel = top = 0;
+            continue;
+        }
+        if (g_show_qr) {
+            if (k & (HidNpadButton_Minus | HidNpadButton_B)) g_show_qr = 0;
+            ui_begin(C_BG); draw_discord_qr(); ui_end();
+            continue;
+        }
+        if ((k & HidNpadButton_Minus) && st != ST_CONVERT && st != ST_BUSY) {
+            g_show_qr = 1;
             continue;
         }
         if (st == ST_LIST) {
