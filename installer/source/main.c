@@ -1,4 +1,4 @@
-/* Dragons Crown Nx: PS4 fPKG (또는 풀어둔 게임 폴더) -> 스위치 SD카드에 바로 설치 (NSP 파일은 만들지 않음). */
+/* PS4NX: PS4 fPKG (또는 풀어둔 게임 폴더) -> 스위치 SD카드에 바로 설치 (NSP 파일은 만들지 않음). */
 #ifdef __SWITCH__
 #include "convert.h"
 #include "ui.h"
@@ -481,7 +481,7 @@ static void start_thread(void *(*fn)(void *), void *arg) {
 static void header(const char *sub) {
     ui_rect(0, 0, UI_W, 88, C_PANEL);
     ui_rect(0, 0, UI_W, 6, C_RED);
-    ui_text(48, 22, 34, C_TEXT, "Dragons Crown Nx", 0);
+    ui_text(48, 22, 34, C_TEXT, "PS4NX", 0);
     static const char credit[] = "제작자 : 디시인사이드 스위치CFW 갤러리 -루카-";
     ui_text(UI_W - 32 - ui_text_width(18, credit), 14, 18, C_MUTE, credit, 0);
     if (sub) ui_text(560, 48, 20, C_MUTE, sub, UI_W - 560 - 32);
@@ -703,7 +703,7 @@ int main(int argc, char **argv) {
         SetSysFirmwareVersion v;
         if (R_SUCCEEDED(setsysInitialize())) { if (R_SUCCEEDED(setsysGetFirmwareVersion(&v))) snprintf(fw, sizeof fw, "%s", v.display_version); setsysExit(); }
         s64 fs = 0; fsFsGetFreeSpace(fsdevGetDeviceFileSystem("sdmc"), "/", &fs);
-        px_log("===== Dragons Crown Nx %s 시작 | 펌웨어 %s | 실행 방식 %d | Atmosphère %s | SD 남은 공간 %lld 바이트 | prod.keys %s =====",
+        px_log("===== PS4NX %s 시작 | 펌웨어 %s | 실행 방식 %d | Atmosphère %s | SD 남은 공간 %lld 바이트 | prod.keys %s =====",
                PX_VERSION, fw, (int)appletGetAppletType(), hosversionIsAtmosphere() ? "예" : "아니요", (long long)fs,
                file_exists("sdmc:/switch/prod.keys") ? "sdmc:/switch/prod.keys" : file_exists("sdmc:/prod.keys") ? "sdmc:/prod.keys" : "없음");
     }

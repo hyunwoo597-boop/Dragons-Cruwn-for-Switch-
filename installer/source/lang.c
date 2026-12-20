@@ -1,4 +1,4 @@
-/* Dragons Crown Nx: the English and Japanese versions of every text the installer shows (lang.h). Made with the
+/* PS4NX: the English and Japanese versions of every text the installer shows (lang.h). Made with the
  * printf conversions of each Korean text kept, in the same order. */
 #ifdef __SWITCH__
 #include "lang.h"
