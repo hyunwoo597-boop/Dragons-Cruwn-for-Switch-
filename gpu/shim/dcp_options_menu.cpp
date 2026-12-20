@@ -598,6 +598,7 @@ std::vector<RowRef> RowsOf(Page page, const CheatRows& cheats) {
         if (page == Page::Settings) {
             // Frame rate in a corner (not kept over a restart): to tell whether the GPU or the CPU sets the pace.
             rows.push_back({Kind::Setting, size_t(DcpOptions::Id::FrameCounter)});
+            nx("TEX_HALF"); // big textures at half resolution (BC7, and BC3 for Odin Sphere)
             nx("PAD_MAP");
             rows.push_back({Kind::Setting, size_t(DcpOptions::Id::ControllerRumble)});
             rows.push_back({Kind::Prompts, 0});
