@@ -486,6 +486,8 @@ Not available	사용 불가
 No release published yet	아직 배포된 버전이 없어요
 The release has no valid version.txt	배포 정보(version.txt)가 올바르지 않아요
 Could not write to the SD card	SD카드에 쓸 수 없어요
+Press A to make all big pictures' small copies now. Once is enough.	A로 큰 그림의 작은 사본을 지금 모두 만들어요. 한 번이면 돼요.
+Keeps the biggest pictures at half size: less memory, fewer stutters.	가장 큰 그림을 절반 크기로 써요. 메모리를 아끼고 끊김이 줄어요.
 Could not find this game's folder on the SD card	이 게임 폴더를 SD카드에서 찾지 못했어요
 The download was damaged; try again	받은 파일이 손상됐어요. 다시 시도해 주세요
 Could not replace the file on the SD card	SD카드의 파일을 바꾸지 못했어요

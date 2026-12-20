@@ -19,7 +19,7 @@
 #include "net/background.h"
 #include "nx/nx_platform.h"
 
-extern "C" int dcp_texhalf_prepare(const uint8_t* blocks, uint32_t width, uint32_t height);
+extern "C" int dcp_texhalf_prepare_format(const uint8_t* blocks, uint32_t width, uint32_t height, int bc3);
 
 namespace {
 
@@ -44,7 +44,7 @@ bool PreparePack(const std::vector<uint8_t>& pack) {
     const size_t count = dcp::FtxSurfaceCount(pack);
     std::vector<uint8_t> linear;
     for (size_t i = 0; i < count; ++i) {
-        const auto layout = dcp::FtxLayoutOf(pack, i);
+        const auto layout = dcp::FtxLayoutOfAny(pack, i); // BC7, or BC3 (Odin Sphere)
         if (!layout || (layout->width < 4096 && layout->height < 4096)) continue;
         const int columns = layout->width / 4, rows = layout->height / 4;
         linear.resize(size_t(columns) * size_t(rows) * 16);
@@ -52,7 +52,8 @@ bool PreparePack(const std::vector<uint8_t>& pack) {
             for (int bx = 0; bx < columns; ++bx)
                 std::copy_n(pack.data() + dcp::FtxBlockOffset(*layout, bx, by), 16,
                             linear.data() + (size_t(by) * size_t(columns) + size_t(bx)) * 16);
-        const int result = dcp_texhalf_prepare(linear.data(), uint32_t(layout->width), uint32_t(layout->height));
+        const int result = dcp_texhalf_prepare_format(linear.data(), uint32_t(layout->width), uint32_t(layout->height),
+                                                      layout->bc3 ? 1 : 0);
         if (result > 0) ++g_found;
         if (result == 2) ++g_made;
         if (result < 0) return false;
@@ -72,8 +73,19 @@ void Run() {
     sources.reserve(4);
     std::vector<std::filesystem::path> loose;
     int total = 0;
-    static const char* const archives[] = {"DRACRO.CPK", "DRACRO_CK.CPK", "DRACRO_US.CPK", "DRACRO_JP.CPK"};
-    for (const char* name : archives) {
+    std::vector<std::string> archives = {"DRACRO.CPK", "DRACRO_CK.CPK", "DRACRO_US.CPK", "DRACRO_JP.CPK"};
+    // PS4NX: another game (Odin Sphere): every .CPK archive in its game folder.
+    std::error_code list_error;
+    if (game && !std::filesystem::exists(std::filesystem::path(game) / "DRACRO.CPK", list_error)) {
+        archives.clear();
+        for (const auto& item : std::filesystem::directory_iterator(game, list_error)) {
+            std::string name = item.path().filename().string(), lower = name;
+            for (char& c : lower) c = char(std::tolower(static_cast<unsigned char>(c)));
+            if (lower.size() > 4 && lower.compare(lower.size() - 4, 4, ".cpk") == 0) archives.push_back(name);
+        }
+        std::sort(archives.begin(), archives.end());
+    }
+    for (const std::string& name : archives) {
         Source source;
         std::string error;
         if (!game || !source.archive.Open(std::filesystem::path(game) / name, &error)) continue;

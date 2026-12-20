@@ -223,20 +223,24 @@ static void WriteHalfCache(const std::string& path, const std::vector<u8>& data)
 
 /// Settings > Graphics > Prepare big textures: one BC7 surface from the game files, its blocks in linear order.
 /// 0: not one the game halves, 1: already prepared, 2: prepared now, -1: could not be saved.
-extern "C" int dcp_texhalf_prepare(const u8* blocks, u32 width, u32 height) {
+/// PS4NX: dcp_texhalf_prepare_format with bc3 = 1 for a BC3 surface (Odin Sphere).
+extern "C" int dcp_texhalf_prepare_format(const u8* blocks, u32 width, u32 height, int bc3) {
     if ((width < 4096 && height < 4096) || width % 8 || height % 8) return 0;
     const u32 block_columns = width / 4, block_rows = height / 4;
     const size_t row_bytes = size_t(block_columns) * 16;
-    const u64 key = HalfCacheKey(blocks, row_bytes, row_bytes, block_rows, width, height);
+    const u64 key = HalfCacheKey(blocks, row_bytes, row_bytes, block_rows, width, height, bc3 != 0);
     const std::string path = HalfCachePath(key);
     struct stat st{};
     if ((!path.empty() && ::stat(path.c_str(), &st) == 0 && size_t(st.st_size) == row_bytes * block_rows / 4) ||
         (::stat(EmbeddedHalfCachePath(key).c_str(), &st) == 0 && size_t(st.st_size) == row_bytes * block_rows / 4)) return 1;
     if (path.empty()) return -1;
     std::vector<u8> halved(row_bytes / 2 * (block_rows / 2));
-    HalveBc7(blocks, row_bytes, block_columns / 2, block_rows / 2, halved.data());
+    HalveBc7(blocks, row_bytes, block_columns / 2, block_rows / 2, halved.data(), bc3 != 0);
     WriteHalfCache(path, halved);
     return ::stat(path.c_str(), &st) == 0 ? 2 : -1;
+}
+extern "C" int dcp_texhalf_prepare(const u8* blocks, u32 width, u32 height) {
+    return dcp_texhalf_prepare_format(blocks, width, height, 0);
 }
 #endif
 

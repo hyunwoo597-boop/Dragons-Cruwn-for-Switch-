@@ -481,6 +481,8 @@ Not available	使用不可
 No release published yet	まだ配布されたバージョンがありません
 The release has no valid version.txt	配布情報(version.txt)が正しくありません
 Could not write to the SD card	SDカードに書き込めません
+Press A to make all big pictures' small copies now. Once is enough.	Aで大きな絵の縮小版を今まとめて作ります。一度で十分です。
+Keeps the biggest pictures at half size: less memory, fewer stutters.	最大の絵を半分のサイズで使います。メモリを節約し、カクつきが減ります。
 Could not find this game's folder on the SD card	SDカードでこのゲームのフォルダーが見つかりません
 The download was damaged; try again	ダウンロードしたファイルが壊れています。もう一度試してください
 Could not replace the file on the SD card	SDカードのファイルを置き換えられませんでした

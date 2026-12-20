@@ -610,6 +610,7 @@ std::vector<RowRef> RowsOf(Page page, const CheatRows& cheats) {
                 rows.push_back({Kind::DeleteLogs, 0});
             }
             nx("NX_BOOST");
+            rows.push_back({Kind::TexPrep, 0}); // every big BC3 picture's half copy, ahead of time
             rows.push_back({Kind::Update, 0}); // Odin Sphere's own update channel (self_update.cpp)
             rows.push_back({Kind::Restart, 0});
             rows.push_back({Kind::UiLanguage, 0});
@@ -944,6 +945,10 @@ std::string Help(const RowRef& row, const CheatRows& cheats) {
     case Kind::NxSetting: {
         const DcpOptions::NxSetting& setting = DcpOptions::kNxSettings[row.index];
 #if defined(__SWITCH__) && defined(DCP_SWITCH_OPENGL_ONLY)
+        if (GenericTitle() && std::string_view(setting.env_key) == "TEX_HALF")
+            return dcp::Tr("Keeps the biggest pictures at half size: less memory, fewer stutters.");
+#endif
+#if defined(__SWITCH__) && defined(DCP_SWITCH_OPENGL_ONLY)
         return dcp::Tr(setting.help); // Restart is already marked beside the setting.
 #else
         return setting.apply == DcpOptions::Apply::Restart
@@ -1013,6 +1018,7 @@ std::string Help(const RowRef& row, const CheatRows& cheats) {
     case Kind::GraphicsRecovery:
         return dcp::Tr("Press A to release unused graphics memory and rebuild text textures. The game may briefly pause. Saves and online connection are not changed.");
     case Kind::TexPrep:
+        if (GenericTitle()) return dcp::Tr("Press A to make all big pictures' small copies now. Once is enough.");
         return dcp::Tr("Press A to make the half-resolution copy of every big texture of the game now, so loading screens no longer make them. Done once is enough: press it again only after adding or changing mods; what is already made is skipped, so it finishes quickly. Takes a while the first time; the game stays playable. Needs Big textures set to Optimized.");
 #ifdef DCP_SWITCH_OPENGL_ONLY
     case Kind::Update: {
