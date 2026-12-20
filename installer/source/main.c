@@ -195,6 +195,55 @@ static uint8_t *slurp(const char *p, size_t *n) {
 }
 
 
+/* PS4NX: another title than Dragon's Crown Pro (Odin Sphere ...): its file list, with every CPK's entries, to
+ * sdmc:/switch/ps4nx/<title>/game_files.txt, and the entries whose names look like button pictures to .../prompt_dump/,
+ * so its controller prompts can be made for Switch. Done once per title (delete the file to do it again). */
+static int name_has(const char *s, const char *word) {
+    for (size_t n = strlen(word); *s; ++s) if (!strncasecmp(s, word, n)) return 1;
+    return 0;
+}
+static void dump_game_files(px_game *g) {
+    static const char *dcp[] = {"CUSA10209", "CUSA07001", "CUSA10454", "CUSA10487"};
+    for (int i = 0; i < 4; ++i) if (!strcmp(g->title_id, dcp[i])) return;
+    char dir[256], path[384];
+    mkdir("sdmc:/switch", 0777); mkdir("sdmc:/switch/ps4nx", 0777);
+    snprintf(dir, sizeof dir, "sdmc:/switch/ps4nx/%s", g->title_id); mkdir(dir, 0777);
+    snprintf(path, sizeof path, "%s/game_files.txt", dir);
+    if (file_exists(path)) return;
+    FILE *out = fopen(path, "w");
+    if (!out) return;
+    char dump[320]; snprintf(dump, sizeof dump, "%s/prompt_dump", dir); mkdir(dump, 0777);
+    static const char *words[] = {"button", "btn", "pad", "key", "icon", "guide", "help", "operation", "ctrl", "control"};
+    uint64_t dumped = 0; int dumped_files = 0;
+    for (int i = 0; i < g->file_count; ++i) {
+        const px_gfile *f = &g->files[i];
+        fprintf(out, "%s\t%llu\n", f->rel, (unsigned long long)f->size);
+        size_t n = strlen(f->rel);
+        if (n < 4 || strcasecmp(f->rel + n - 4, ".cpk")) continue;
+        char err[200];
+        px_cpk c;
+        if (px_cpk_open(&c, g, f, err, sizeof err)) { fprintf(out, "  ! %s\n", err); continue; }
+        for (int k = 0; k < c.count; ++k) {
+            const px_cpk_entry *e = &c.entries[k];
+            fprintf(out, "  %s\t%llu\t%llu\n", e->path, (unsigned long long)e->size, (unsigned long long)e->extract_size);
+            int match = 0;
+            for (size_t w = 0; w < sizeof words / sizeof words[0]; ++w) match |= name_has(e->path, words[w]);
+            if (!match || e->extract_size > (8u << 20) || dumped + e->extract_size > (96u << 20)) continue;
+            size_t sz = 0; uint8_t *data = px_cpk_read(&c, e, &sz);
+            if (!data) continue;
+            char name[600], *q;
+            snprintf(name, sizeof name, "%s/%s__%s", dump, f->rel, e->path);
+            for (q = name + strlen(dump) + 1; *q; ++q) if (*q == '/' || *q == '\\' || *q == ':') *q = '_';
+            FILE *o = fopen(name, "wb");
+            if (o) { if (fwrite(data, 1, sz, o) == sz) { dumped += sz; ++dumped_files; } fclose(o); }
+            free(data);
+        }
+        px_cpk_close(&c);
+    }
+    fclose(out);
+    px_log("dump: %s 파일 목록 -> %s, 버튼 후보 %d개 (%llu 바이트) -> %s", g->title_id, path, dumped_files, (unsigned long long)dumped, dump);
+}
+
 static void *analyze_thread(void *arg) {
     entry *e = arg;
     char err[256];
@@ -213,6 +262,7 @@ static void *analyze_thread(void *arg) {
     px_log("analyze: 가져오기 %d / 직접 %d / 런타임 %d (있음 %d, 없음 %d) | NSP 예상 %llu 바이트",
            g_an.rep.imports, g_an.rep.native_bindings, g_an.rep.unresolved, g_an.runtime_ok, g_an.runtime_missing,
            (unsigned long long)g_an.nsp_estimate);
+    dump_game_files(&g_game);
     for (int i = 0; i < g_an.runtime_missing; ++i) px_log("analyze: 없는 함수 %s", g_an.missing[i]);
     px_prompts_free(&g_prompts);
     px_prompts_free(&g_manual);
