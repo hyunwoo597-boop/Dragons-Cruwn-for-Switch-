@@ -121,6 +121,25 @@ int nx_native_crossplay(void) {
 }
 #endif
 static const DcpResolution *render_resolution=&dcp_resolutions[0];
+/* PS4NX: Odin Sphere Leifthrasir (CUSA03873 01.00): the 1920 x 1080 immediates of its render targets (five
+ * creations) and of its two full-screen viewport calls. The viewports drawn after them follow the targets' stored
+ * size. Image offsets; each is checked before anything is written. */
+static const DcpResolutionSite odin_resolution_sites[]={
+    {0x6aa6d8,1,{0xbe},1920,0},{0x6aa6dd,1,{0xba},1080,1},{0x6aa809,1,{0xbe},1920,0},{0x6aa80e,1,{0xba},1080,1},
+    {0x6aa9c8,1,{0xbe},1920,0},{0x6aa9cd,1,{0xba},1080,1},{0x6aa9e5,1,{0xbe},1920,0},{0x6aa9ea,1,{0xba},1080,1},
+    {0x6aa9fe,1,{0xbe},1920,0},{0x6aaa03,1,{0xba},1080,1},{0x6ab2f0,1,{0xb9},1920,0},{0x6ab2f5,2,{0x41,0xb8},1080,1},
+    {0x6acca2,1,{0xb9},1920,0},{0x6acca7,2,{0x41,0xb8},1080,1},
+};
+static int odin_resolution_sites_match(const unsigned char *image,uint64_t size) {
+    for (size_t i=0;i<sizeof(odin_resolution_sites)/sizeof(odin_resolution_sites[0]);++i) {
+        const DcpResolutionSite *site=&odin_resolution_sites[i];
+        uint32_t value;
+        if ((uint64_t)site->offset+site->opcode_length+4>size) return 0;
+        memcpy(&value,image+site->offset+site->opcode_length,4);
+        if (memcmp(image+site->offset,site->opcode,site->opcode_length) || value!=site->value) return 0;
+    }
+    return 1;
+}
 static const DcpAspectRatio *aspect_ratio=&dcp_aspect_ratios[0];
 static DcpResolution render_target;
 static size_t page_size;
@@ -1055,7 +1074,17 @@ int main(int argc, char **argv) {
     }
 #endif
     aspect_ratio=&dcp_aspect_ratios[dcp_aspect_ratio(settings_file,paths.image_dir)];
-    if (!known_build) {
+    int odin_resolution=0; /* Odin Sphere: 1080p or 720p (its own render target sites, checked once the image is in) */
+    if (!known_build && app0) {
+        char sfo[4096], serial[32]="";
+        snprintf(sfo,sizeof(sfo),"%s/sce_sys/param.sfo",app0);
+        odin_resolution=sfo_value(sfo,"TITLE_ID",serial,sizeof(serial),NULL) && !strcmp(serial,"CUSA03873");
+    }
+    if (!known_build && odin_resolution) {
+        if (render_resolution!=&dcp_resolutions[2]) render_resolution=&dcp_resolutions[0];
+        aspect_ratio=&dcp_aspect_ratios[0];
+        printf("PS4NX: Odin Sphere, render resolution %s\n",render_resolution->key);
+    } else if (!known_build) {
         render_resolution=&dcp_resolutions[0];
         aspect_ratio=&dcp_aspect_ratios[0];
         puts("PS4NX: generic title, native guest resolution, DCP guest patches disabled");
@@ -1381,6 +1410,7 @@ int main(int argc, char **argv) {
         uint64_t sdk=0;
         if (procparam) memcpy(&sdk,image+procparam+16,8); /* procparam: size, magic, count, sdk_version */
         uint32_t features=0;
+        if (!known_build && odin_resolution && odin_resolution_sites_match(image,size)) features|=DCP_GPU_FEATURE_RENDER_RESOLUTION;
         if (!safe_mode && known_build) {
             if (game_build.resolution_site_count || game_build.resolution_by_signature) features|=DCP_GPU_FEATURE_RENDER_RESOLUTION;
             if (game_build.true_ultrawide) features|=DCP_GPU_FEATURE_TRUE_ULTRAWIDE;
@@ -1516,6 +1546,17 @@ int main(int argc, char **argv) {
     }
     if (safe_mode)
         puts("DCP: safe mode: guest-hook features are off (NX_SAFE=0 in nx.ini enables them)");
+    if (!known_build && odin_resolution && render_resolution!=&dcp_resolutions[0]) {
+        char error[320];
+        if (dcp_apply_resolution(image,size,odin_resolution_sites,sizeof(odin_resolution_sites)/sizeof(odin_resolution_sites[0]),
+                                 &render_target,error,sizeof(error))) {
+            printf("PS4NX: Odin Sphere render targets %dx%d\n",render_target.width,render_target.height);
+        } else {
+            printf("PS4NX: Odin Sphere resolution not applied (%s), 1080p\n",error);
+            render_resolution=&dcp_resolutions[0];
+            render_target=dcp_render_target(render_resolution,aspect_ratio);
+        }
+    }
     if (!safe_mode && (render_resolution!=&dcp_resolutions[0] || aspect_ratio!=&dcp_aspect_ratios[0])) {
         char error[320];
         if (!known_build) fail_running("render resolution and aspect ratio need a supported game build");
