@@ -615,7 +615,9 @@ static void draw_detail(void) {
     ui_text(48, 544, 22, C_MUTE, T("세이브와 설정은 sdmc:/switch/ps4nx/<타이틀ID>/ 에 저장돼요."), 0);
     if (g_manual_avail && is_dcp_title(g_game.title_id))
         ui_text(48, 580, 22, C_TEXT, T("설명서 조작 방법(스위치판): 이미 설치했다면 \uE0E5로 이것만 바로 적용할 수 있어요 (다시 설치 안 해도 돼요)."), UI_W - 96);
-    ui_text(48, 640, 22, C_OK, T("\uE0F0 디스코드 커뮤니티: 정보 공유와 질문은 여기서! QR코드로 바로 들어와요."), UI_W - 96);
+    /* Above the footer bar (it starts at UI_H - 64): right under the last line shown. */
+    const int discord_y = g_manual_avail && is_dcp_title(g_game.title_id) ? 614 : 580;
+    ui_text(48, discord_y, 22, C_OK, T("\uE0F0 디스코드 커뮤니티: 정보 공유와 질문은 여기서! QR코드로 바로 들어와요."), UI_W - 96);
     footer(g_prompts_avail ? T("\uE0E0 설치하기    \uE0E3 버튼 표시    \uE0E2 없는 함수    \uE0F0 디스코드    \uE0E1 뒤로")
                            : T("\uE0E0 설치하기    \uE0E2 없는 함수 보기    \uE0F0 디스코드    \uE0E1 뒤로"));
 }
