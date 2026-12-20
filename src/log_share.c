@@ -213,6 +213,19 @@ static void dos_time(time_t t, unsigned *time_out, unsigned *date_out) {
     *date_out = (unsigned)((lt->tm_year - 80) << 9 | (lt->tm_mon + 1) << 5 | lt->tm_mday);
 }
 
+/* PS4NX: Odin Sphere's logs (the runtime writes dragons_crown_pro_NNN.log for every game): shown and saved under its
+ * own name. */
+static int odin_title(void) {
+    const char *root = nx_platform_root();
+    return root && strstr(root, "CUSA03873") != NULL;
+}
+static const char *shown_name(const char *name, char *buf, size_t size) {
+    static const char prefix[] = "dragons_crown_pro_";
+    if (!odin_title() || strncmp(name, prefix, sizeof prefix - 1)) return name;
+    snprintf(buf, size, "odin_sphere_%s", name + sizeof prefix - 1);
+    return buf;
+}
+
 /* All listed run logs (not bringup.log) in one zip, stored without compression. The sizes are taken first, so a log
  * still growing is sent as it was then. */
 static int send_zip(int fd, const LogFile *files, int count) {
@@ -280,19 +293,6 @@ static int send_zip(int fd, const LogFile *files, int count) {
     put32(e + 12, at - central);
     put32(e + 16, central);
     return send_all(fd, e, sizeof e);
-}
-
-/* PS4NX: Odin Sphere's logs (the runtime writes dragons_crown_pro_NNN.log for every game): shown and saved under its
- * own name. */
-static int odin_title(void) {
-    const char *root = nx_platform_root();
-    return root && strstr(root, "CUSA03873") != NULL;
-}
-static const char *shown_name(const char *name, char *buf, size_t size) {
-    static const char prefix[] = "dragons_crown_pro_";
-    if (!odin_title() || strncmp(name, prefix, sizeof prefix - 1)) return name;
-    snprintf(buf, size, "odin_sphere_%s", name + sizeof prefix - 1);
-    return buf;
 }
 
 static void send_index(int fd, const LogFile *files, int count) {
