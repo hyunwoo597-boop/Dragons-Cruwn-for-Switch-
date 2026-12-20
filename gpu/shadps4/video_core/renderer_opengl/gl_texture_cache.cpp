@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <xxhash.h>
+#include "dcp_settings.h"
 
 #include "core/libraries/videoout/buffer.h"
 #include "core/memory.h"
@@ -142,7 +143,12 @@ static bool HalvesTexture(const VideoCore::ImageInfo& info, const TextureFormat*
         return v && v[0] == '0' ? 0 : 1;
     }();
     if (!enabled || target != GL_TEXTURE_2D || !format || !format->compressed) return false;
-    if (format->internal_format != 0x8E8C && format->internal_format != 0x8E8D) return false; // BPTC (BC7) unorm/srgb
+    // BPTC (BC7) unorm/srgb; PS4NX: S3TC DXT5 (BC3) unorm/srgb too for other titles than Dragon's Crown (Odin Sphere's
+    // 4096 atlases are BC3).
+    const bool bc7 = format->internal_format == 0x8E8C || format->internal_format == 0x8E8D;
+    const bool bc3 = (format->internal_format == 0x83F3 || format->internal_format == 0x8C4F) &&
+                     !(DcpSettings::Get().features.load() & DcpSettings::DcpTitle);
+    if (!bc7 && !bc3) return false;
     if (std::max(info.resources.levels, 1u) != 1 || info.num_bits != 128) return false;
     if (info.size.width < 4096 && info.size.height < 4096) return false;
     return info.size.width % 8 == 0 && info.size.height % 8 == 0;
@@ -170,14 +176,14 @@ using dcp::texhalf::HalveBc7Rows;
 using dcp::texhalf::HalfCacheKey;
 
 /// Every output row, split over three threads.
-static void HalveBc7(const u8* data, size_t stride, u32 out_columns, u32 out_rows, u8* out) {
+static void HalveBc7(const u8* data, size_t stride, u32 out_columns, u32 out_rows, u8* out, bool bc3 = false) {
     const size_t out_row_bytes = size_t(out_columns) * 16;
     const u32 third = (out_rows + 2) / 3;
     auto work = [&](u32 k) {
         const u32 first = k * third;
         if (first >= out_rows) return;
         HalveBc7Rows(data + size_t(2 * first) * stride, stride, out + size_t(first) * out_row_bytes, out_columns, 0,
-                     std::min(third, out_rows - first));
+                     std::min(third, out_rows - first), bc3);
     };
     std::thread a(work, 1u), b(work, 2u);
     work(0u);
@@ -796,11 +802,12 @@ void TextureCache::UploadLevel(Image& image, u32 level, const u8* data, u32 pitc
             const size_t stride = size_t(pitch) * element_bytes;
             const size_t out_row_bytes = size_t(out_columns) * 16;
             std::vector<u8> halved(out_row_bytes * out_rows);
-            const u64 cache_key = HalfCacheKey(data, stride, row_bytes, block_rows, info.size.width, info.size.height);
+            const bool bc3 = format->internal_format == 0x83F3 || format->internal_format == 0x8C4F;
+            const u64 cache_key = HalfCacheKey(data, stride, row_bytes, block_rows, info.size.width, info.size.height, bc3);
             const std::string cached = HalfCachePath(cache_key);
             const bool hit = ReadHalfCache(cached, cache_key, halved);
             if (!hit) {
-                HalveBc7(data, stride, out_columns, out_rows, halved.data());
+                HalveBc7(data, stride, out_columns, out_rows, halved.data(), bc3);
                 WriteHalfCache(cached, halved);
             }
             const u32 band = std::max<u32>(u32(UploadBand / std::max<size_t>(out_row_bytes, 1)), 4u);
@@ -819,8 +826,8 @@ void TextureCache::UploadLevel(Image& image, u32 level, const u8* data, u32 pitc
             static u32 logged = 0;
             if (logged < 8) {
                 ++logged;
-                nx_platform_trace("Texture: %ux%u BC7 at %#llx kept at half resolution (%u KiB on the GPU instead of %u)\n",
-                                  info.size.width, info.size.height, (unsigned long long)info.guest_address,
+                nx_platform_trace("Texture: %ux%u %s at %#llx kept at half resolution (%u KiB on the GPU instead of %u)\n",
+                                  info.size.width, info.size.height, bc3 ? "BC3" : "BC7", (unsigned long long)info.guest_address,
                                   unsigned(out_row_bytes * out_rows >> 10), unsigned(row_bytes * block_rows >> 10));
             }
             return;
