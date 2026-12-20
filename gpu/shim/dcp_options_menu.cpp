@@ -279,7 +279,12 @@ Page SettingsSection() {
 }
 constexpr const char* friend_tabs[] = {"Registered friends", "Add a friend", "Friend requests"};
 static_assert(std::size(friend_tabs)==size_t(FriendSection::None));
-bool HasSections(Page page) { return page == Page::Friends || page == Page::Settings; }
+bool HasSections(Page page) {
+#if defined(__SWITCH__) && defined(DCP_SWITCH_OPENGL_ONLY)
+    if (page == Page::Settings && GenericTitle()) return false; // one section (Odin Sphere): no tab bar
+#endif
+    return page == Page::Friends || page == Page::Settings;
+}
 int SectionIndex() {
     if (state.page==Page::Friends) return int(state.friend_section);
     return std::clamp(state.settings_tab, 0, int(SettingsTabs().size()) - 1);
