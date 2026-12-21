@@ -2,6 +2,7 @@
  * pthread once/keys, signal bookkeeping and a narrow sysctl. Guest values
  * use FreeBSD numbering; host errno values never reach the guest directly. */
 #define _GNU_SOURCE
+#include "nx/nx_wait.h"
 #include "runtime.h"
 #ifdef __SWITCH__
 #include "nx/x64_exec.h"
@@ -127,7 +128,9 @@ static int sleep_ns(uint64_t ns) {
     compat_sleep_ns(ns);
 #else
     struct timespec t={.tv_sec=(time_t)(ns/1000000000),.tv_nsec=(long)(ns%1000000000)};
-    while (nanosleep(&t,&t)) if (errno!=EINTR) return errno;
+    NXW_BEGIN();
+    while (nanosleep(&t,&t)) if (errno!=EINTR) { NXW_END(NXW_SLEEP); return errno; }
+    NXW_END(NXW_SLEEP);
 #endif
     return 0;
 }

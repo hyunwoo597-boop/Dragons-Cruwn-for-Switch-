@@ -1,5 +1,6 @@
 /* Linux pthread-backed opaque PS4 mutex handles. No guest threads yet. */
 #define _GNU_SOURCE
+#include "nx/nx_wait.h"
 #include "runtime.h"
 #ifdef __SWITCH__
 #include "nx/nx_platform.h"
@@ -86,7 +87,11 @@ static int32_t ensure_mutex(GuestMutex **mutex) {
 static ABI int32_t mutex_lock(GuestMutex **mutex) {
     int32_t e = ensure_mutex(mutex);
     if (e) return e;
-    e = orbis_error(pthread_mutex_lock(&(*mutex)->native));
+    {
+        NXW_BEGIN();
+        e = orbis_error(pthread_mutex_lock(&(*mutex)->native));
+        NXW_END(NXW_MUTEX);
+    }
     if (!e && !ODIN_FAST) ++locks;
     return e;
 }
@@ -213,14 +218,20 @@ static ABI int32_t cond_wait(GuestCond **cond, GuestMutex **mutex) {
     if (e) return e;
     if (!mutex || (uintptr_t)*mutex < 3) return orbis_error(EINVAL);
     if (!ODIN_FAST) ++waits;
-    return orbis_error(pthread_cond_wait(&(*cond)->native, &(*mutex)->native));
+    NXW_BEGIN();
+    const int r = pthread_cond_wait(&(*cond)->native, &(*mutex)->native);
+    NXW_END(NXW_COND);
+    return orbis_error(r);
 }
 static int32_t cond_wait_until(GuestCond **cond, GuestMutex **mutex, const struct timespec *end) {
     int32_t e = ensure_cond(cond);
     if (e) return e;
     if (!mutex || (uintptr_t)*mutex < 3 || !end) return orbis_error(EINVAL);
     if (!ODIN_FAST) ++waits;
-    return timed_error(pthread_cond_timedwait(&(*cond)->native, &(*mutex)->native, end));
+    NXW_BEGIN();
+    const int r = pthread_cond_timedwait(&(*cond)->native, &(*mutex)->native, end);
+    NXW_END(NXW_COND);
+    return timed_error(r);
 }
 static ABI int32_t cond_timedwait(GuestCond **cond, GuestMutex **mutex, uint32_t usec) {
     struct timespec end;

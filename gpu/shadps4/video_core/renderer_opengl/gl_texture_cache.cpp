@@ -1401,6 +1401,16 @@ void TextureCache::NextFrame() {
                           (unsigned long long)((now[3] - last[3]) / 600));
         for (int i = 0; i < 4; ++i) last[i] = now[i];
         last_wall = wall;
+        if (OdinPerf::Odin()) {
+            // Where draw time goes: shader lookup, render targets, textures/staging, vertices, uniforms, state, GL call.
+            static u64 dl[8]{};
+            const u64 dn[8] = {g_nx_prof.draw_count.load(), g_nx_prof.shd.load(), g_nx_prof.tgt.load(), g_nx_prof.stg.load(),
+                               g_nx_prof.vtx.load(), g_nx_prof.cmt.load(), g_nx_prof.st.load(), g_nx_prof.gl_draw.load()};
+            const auto dms = [&](int i) { return double(dn[i] - dl[i]) / 19200.0 / 600.0; };
+            nx_platform_trace("ProfDraw: draws=%llu shader=%.2f targets=%.2f bind=%.2f vertex=%.2f uniform=%.2f state=%.2f gl=%.2f (ms per frame)\n",
+                              (unsigned long long)((dn[0] - dl[0]) / 600), dms(1), dms(2), dms(3), dms(4), dms(5), dms(6), dms(7));
+            for (int i = 0; i < 8; ++i) dl[i] = dn[i];
+        }
         // Which threads used the CPU over these frames (busiest ten, % of one core): the game's own threads that
         // set the pace show near 100%.
         if (OdinPerf::Active()) {

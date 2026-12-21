@@ -1354,8 +1354,9 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
     const bool rect_list = gles && regs.primitive_type == AmdGpu::PrimitiveType::RectList;
     const bool rect_tables = RectListUsesTables(rect_list, is_indexed, IndexedRectTables());
 #ifdef __SWITCH__
-    // Keep draw/present/compute totals. The release reporter never reads the seven sub-timers.
-    const bool detail = !OdinPerf::Active();
+    // Sub-timers: cheap counter reads, reported for Odin Sphere as the ProfDraw line.
+    constexpr bool detail = true;
+    g_nx_prof.draw_count.fetch_add(1, std::memory_order_relaxed);
     const u64 t_shd = detail ? NxTick() : 0;
 #endif
     GraphicsProgram* program = shaders.GetGraphics(regs, rect_tables);
