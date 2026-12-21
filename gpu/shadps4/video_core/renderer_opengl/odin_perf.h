@@ -39,6 +39,9 @@ inline std::uint64_t ShaderKey(std::uintptr_t vs, std::uintptr_t ps, std::uint64
 }
 // Only touched by the single GL submission thread.
 inline unsigned shader_queries{}, shader_hits{};
+// Shader programs: built from GLSL (slow, the hitches) or loaded from the SD program cache.
+inline unsigned programs_built{}, programs_loaded{};
+inline double program_build_ms{}, program_worst_ms{};
 
 // The original 1024 probes are retained exactly, including their jitter.
 // For power-of-two allocations the jitter modulus is a bit mask.

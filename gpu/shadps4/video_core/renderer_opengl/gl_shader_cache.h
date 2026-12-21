@@ -124,6 +124,9 @@ private:
                                          Shader::SwStage sw_stage) const;
     GraphicsProgram* Link(StageModule* vertex, StageModule* fragment,
                           Shader::Backend::GLSL::PrimitiveExpansion expansion);
+    GraphicsProgram* FinishLink(StageModule* vertex, StageModule* fragment,
+                                Shader::Backend::GLSL::PrimitiveExpansion expansion,
+                                GLuint program);
     void ReportOnce(u64 key, const std::string& what);
 
     GlState& state;

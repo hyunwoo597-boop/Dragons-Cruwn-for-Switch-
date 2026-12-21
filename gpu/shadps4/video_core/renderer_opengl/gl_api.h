@@ -135,6 +135,9 @@ using DcpDebugMessageControl = void(APIENTRY*)(GLenum, GLenum, GLenum, GLsizei, 
     X(PFNGLDRAWELEMENTSINSTANCEDPROC, DrawElementsInstanced)                                       \
     X(PFNGLTEXSTORAGE2DPROC, TexStorage2D)                                                         \
     X(PFNGLFRAMEBUFFERTEXTURELAYERPROC, FramebufferTextureLayer)                                   \
+    X(PFNGLGETPROGRAMBINARYPROC, GetProgramBinary)                                                 \
+    X(PFNGLPROGRAMBINARYPROC, ProgramBinary)                                                       \
+    X(PFNGLPROGRAMPARAMETERIPROC, ProgramParameteri)                                               \
     X(DcpGetTexLevelParameteriv, GetTexLevelParameteriv)                                           \
     X(DcpDebugMessageCallback, DebugMessageCallback)                                               \
     X(DcpDebugMessageControl, DebugMessageControl)
