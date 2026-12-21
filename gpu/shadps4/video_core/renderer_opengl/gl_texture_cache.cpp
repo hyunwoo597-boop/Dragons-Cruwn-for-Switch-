@@ -176,6 +176,8 @@ using dcp::texhalf::HalveBc7Rows;
 using dcp::texhalf::HalfCacheKey;
 
 /// Every output row, split over three threads.
+extern "C" void nx_platform_cpu_report(void);
+
 static void HalveBc7(const u8* data, size_t stride, u32 out_columns, u32 out_rows, u8* out, bool bc3 = false) {
     const size_t out_row_bytes = size_t(out_columns) * 16;
     const u32 third = (out_rows + 2) / 3;
@@ -1321,13 +1323,19 @@ void TextureCache::NextFrame() {
         // draw = draws handled (CPU work of the GPU thread), present = frame shown (waits on the GPU, swap
         // included), cs = compute shaders run on the CPU. Together near the frame time: the GPU thread sets the pace;
         // well below it: the game's own threads (the CPU) do.
-        static u64 last[4]{};
+        static u64 last[4]{}, last_wall{};
         const u64 now[4] = {g_nx_prof.draw.load(), g_nx_prof.present.load(), g_nx_prof.cs.load(), g_nx_prof.cs_count.load()};
+        const u64 wall = NxTick();
         const auto ms = [&](int i) { return double(now[i] - last[i]) / 19200.0 / 600.0; };
-        nx_platform_trace("Prof: frame=%llu draw=%.2fms present=%.2fms cs=%.2fms cs_dispatches=%llu (per frame)\n",
-                          (unsigned long long)frame, ms(0), ms(1), ms(2),
+        const double frame_ms = last_wall ? double(wall - last_wall) / 19200.0 / 600.0 : 0.0;
+        nx_platform_trace("Prof: frame=%llu fps=%.1f frame=%.2fms draw=%.2fms present=%.2fms cs=%.2fms cs_dispatches=%llu (per frame)\n",
+                          (unsigned long long)frame, frame_ms > 0 ? 1000.0 / frame_ms : 0.0, frame_ms, ms(0), ms(1), ms(2),
                           (unsigned long long)((now[3] - last[3]) / 600));
         for (int i = 0; i < 4; ++i) last[i] = now[i];
+        last_wall = wall;
+        // Which threads used the CPU over these frames (busiest ten, % of one core): the game's own threads that
+        // set the pace show near 100%.
+        nx_platform_cpu_report();
     }
 #endif
 }
