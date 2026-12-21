@@ -457,7 +457,7 @@ void StoreCachedProgram(GLuint program, u64 key) {
     GLint length = 0;
     gl::GetProgramiv(program, GL_PROGRAM_BINARY_LENGTH, &length);
     if (length <= 0) return;
-    std::vector<u8> data(size_t(length));
+    std::vector<u8> data(static_cast<size_t>(length));
     GLenum format = 0;
     GLsizei written = 0;
     gl::GetProgramBinary(program, length, &written, &format, data.data());
