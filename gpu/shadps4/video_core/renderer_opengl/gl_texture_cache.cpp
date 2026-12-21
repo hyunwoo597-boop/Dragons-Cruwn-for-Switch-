@@ -1410,6 +1410,10 @@ void TextureCache::NextFrame() {
             nx_platform_trace("ProfDraw: draws=%llu shader=%.2f targets=%.2f bind=%.2f vertex=%.2f uniform=%.2f state=%.2f gl=%.2f (ms per frame)\n",
                               (unsigned long long)((dn[0] - dl[0]) / 600), dms(1), dms(2), dms(3), dms(4), dms(5), dms(6), dms(7));
             for (int i = 0; i < 8; ++i) dl[i] = dn[i];
+            nx_platform_trace("Shaders: built=%u (%.0f ms, worst %.0f ms) from SD cache=%u\n", OdinPerf::programs_built,
+                              OdinPerf::program_build_ms, OdinPerf::program_worst_ms, OdinPerf::programs_loaded);
+            OdinPerf::programs_built = OdinPerf::programs_loaded = 0;
+            OdinPerf::program_build_ms = OdinPerf::program_worst_ms = 0;
         }
         // Which threads used the CPU over these frames (busiest ten, % of one core): the game's own threads that
         // set the pace show near 100%.
