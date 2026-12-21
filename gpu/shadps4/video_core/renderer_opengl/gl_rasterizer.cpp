@@ -40,7 +40,7 @@ constexpr u32 ConstantAttributeDivisor = 0x7FFFFFFF;
 /// Dragon's buffer clear: one value into dim_x * 64 dwords. There is no compute stage to run it on.
 constexpr u64 BufferFillShader = 0x8d304694;
 // Odin Sphere: clears its 1920x1080 display buffer every frame with this compute shader (decoded from the eboot):
-// out[i] = first dword of the 16-byte buffer, for i below the dword in the 4-byte buffer. Skipped, the old frame
+// out[i] = the dword in the 4-byte buffer, for i below the first dword of the 16-byte constant buffer. Skipped, the old frame
 // stays under the boot notice's blended background as stray lines.
 constexpr u64 OdinClearShader = 0x23e94b0b;
 /// The SRT walker's handler comes after this one (priority 1).
@@ -1354,8 +1354,9 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
     const bool rect_list = gles && regs.primitive_type == AmdGpu::PrimitiveType::RectList;
     const bool rect_tables = RectListUsesTables(rect_list, is_indexed, IndexedRectTables());
 #ifdef __SWITCH__
-    // Keep draw/present/compute totals. The release reporter never reads the seven sub-timers.
-    const bool detail = !OdinPerf::Active();
+    // Sub-timers: cheap counter reads, reported for Odin Sphere as the ProfDraw line.
+    constexpr bool detail = true;
+    g_nx_prof.draw_count.fetch_add(1, std::memory_order_relaxed);
     const u64 t_shd = detail ? NxTick() : 0;
 #endif
     GraphicsProgram* program = shaders.GetGraphics(regs, rect_tables);
@@ -1680,9 +1681,11 @@ bool Rasterizer::TryKnownCompute(const Shader::Info& info) {
             if (desc.IsSpecial() || desc.is_written || n == reads.size()) continue;
             reads[n++] = desc.GetSharp(info);
         }
+        // The 16-byte constant buffer (s_buffer_load) holds the dword count; the 4-byte one (buffer_load_format_x)
+        // holds the clear value.
         for (u32 k = 0; k < n; ++k) {
-            if (reads[k].GetSize() >= 16 && !value_buf) value_buf = &reads[k];
-            else if (reads[k].GetSize() >= 4 && reads[k].GetSize() < 16 && !count_buf) count_buf = &reads[k];
+            if (reads[k].GetSize() >= 16 && !count_buf) count_buf = &reads[k];
+            else if (reads[k].GetSize() >= 4 && reads[k].GetSize() < 16 && !value_buf) value_buf = &reads[k];
         }
         if (value_buf && count_buf && written.base_address >= 0x100000 && value_buf->base_address >= 0x100000 &&
             count_buf->base_address >= 0x100000 && AmdGpu::NumBitsPerElement(written.GetDataFmt()) == 32) {

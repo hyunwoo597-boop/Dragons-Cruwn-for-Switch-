@@ -48,6 +48,7 @@ struct NxProfTicks {
     std::atomic<u64> cs{};       // DispatchDirect: compute emulated on the CPU
     std::atomic<u64> cs_count{}; // dispatches
     std::atomic<u64> present{};  // PrepareFrame + Show, swap included
+    std::atomic<u64> draw_count{};
 };
 inline NxProfTicks g_nx_prof;
 inline u64 NxTick() {

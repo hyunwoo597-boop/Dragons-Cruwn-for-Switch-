@@ -1,5 +1,6 @@
 #include <errno.h>
 #include "nx_platform.h"
+#include "nx_wait.h"
 #include <malloc.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -370,10 +371,22 @@ typedef struct {
     u64 odin_ticks[3];
     int odin_valid, total_valid, is_worker;
     int alive;
+    volatile uint64_t wait[NXW_KINDS];
+    uint64_t last_wait[NXW_KINDS];
 } NxCpuSlot;
 static NxCpuSlot g_cpu_slots[NX_CPU_SLOTS];
 static Mutex g_cpu_lock;
 static __thread int t_cpu_slot = -1;
+static int g_wait_census;
+
+uint64_t nx_wait_begin(void) {
+    return g_wait_census && t_cpu_slot >= 0 ? armGetSystemTick() : 0;
+}
+
+void nx_wait_end(int kind, uint64_t t0) {
+    if (!t0 || t_cpu_slot < 0) return;
+    g_cpu_slots[t_cpu_slot].wait[kind] += armGetSystemTick() - t0;
+}
 
 static int nx_thread_ticks(Handle handle, u64 *ticks) {
     if (R_SUCCEEDED(svcGetInfo(ticks, InfoType_ThreadTickCount, handle, TickCountInfo_Total))) return 1;
@@ -399,6 +412,7 @@ static void nx_cpu_register(const char *name) {
         s->total_valid = nx_thread_ticks(s->handle, &s->last_ticks);
         s->is_worker = odin_worker(name) >= 0;
         s->odin_valid = s->is_worker && odin_core_ticks(s->handle, s->odin_ticks);
+        for (int k = 0; k < NXW_KINDS; ++k) s->wait[k] = s->last_wait[k] = 0;
         s->alive = 1;
         t_cpu_slot = i;
         break;
@@ -422,7 +436,7 @@ int nx_platform_cpu_report_str(char *buf, size_t size) {
     const u64 now = armGetSystemTick();
     const u64 wall = last_wall ? now - last_wall : 0;
     last_wall = now;
-    typedef struct { const char *name; u64 ticks; } Use;
+    typedef struct { const char *name; u64 ticks; u64 wait[NXW_KINDS]; } Use;
     Use use[NX_CPU_SLOTS];
     int n = 0;
     u64 total = 0, core_used[3] = {0};
@@ -457,7 +471,15 @@ int nx_platform_cpu_report_str(char *buf, size_t size) {
         s->total_valid = 1;
         if (s->is_worker && valid) { pool_ticks += d; ++valid_totals; }
         total += d;
-        if (d) use[n++] = (Use){s->name, d};
+        if (d) {
+            Use u = {s->name, d, {0}};
+            for (int k = 0; k < NXW_KINDS; ++k) {
+                const uint64_t w = s->wait[k];
+                u.wait[k] = w >= s->last_wait[k] ? w - s->last_wait[k] : 0;
+                s->last_wait[k] = w;
+            }
+            use[n++] = u;
+        }
     }
     mutexUnlock(&g_cpu_lock);
     if (!wall) return 0;
@@ -486,6 +508,28 @@ int nx_platform_cpu_report_str(char *buf, size_t size) {
         if (len > 0 && len < (int)size)
             len += snprintf(buf + len, size - (size_t)len, " %s %.0f%%", use[k].name,
                             100.0 * (double)use[k].ticks / (double)wall);
+    }
+    /* Where the busiest guest threads spent the interval: running, blocked by kind, and "ready" (the rest:
+     * runnable but waiting for a core, or in Box64/host code outside these waits). */
+    if (g_wait_census) {
+        static const char *kinds[NXW_KINDS] = {"gpu", "cond", "sema", "flag", "sleep", "mutex"};
+        int shown = 0;
+        for (int k = 0; k < n && shown < 6; ++k) {
+            if (strncmp(use[k].name, "Gpu", 3) == 0 || strncmp(use[k].name, "Presenter", 9) == 0) continue;
+            char wl[300];
+            u64 blocked = 0;
+            int wlen = snprintf(wl, sizeof wl, "Wait: %s run %.0f%%", use[k].name, 100.0 * use[k].ticks / wall);
+            for (int j = 0; j < NXW_KINDS; ++j) {
+                blocked += use[k].wait[j];
+                if (use[k].wait[j] * 100 >= wall && wlen > 0 && wlen < (int)sizeof wl)
+                    wlen += snprintf(wl + wlen, sizeof wl - wlen, " %s %.0f%%", kinds[j], 100.0 * use[k].wait[j] / wall);
+            }
+            const u64 busy = use[k].ticks + blocked;
+            if (wlen > 0 && wlen < (int)sizeof wl)
+                snprintf(wl + wlen, sizeof wl - wlen, " other %.0f%%\n", busy < wall ? 100.0 * (wall - busy) / wall : 0.0);
+            nx_platform_trace("%s", wl);
+            ++shown;
+        }
     }
     return len > 0;
 #else
@@ -745,6 +789,7 @@ void nx_platform_init(void) {
         nx_odin_fps_cap = cap && *cap ? atoi(cap) : 0;
         if (nx_odin_fps_cap < 0 || nx_odin_fps_cap > 60) nx_odin_fps_cap = 0;
         nx_platform_trace("Odin: frame cap %d fps\n", nx_odin_fps_cap);
+        g_wait_census = 1;
     }
     {
         const char *logging = getenv("DCP_LOG_RECORDING");
