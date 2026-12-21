@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "dcp_toggles.h"
+#ifdef __SWITCH__
+#include "nx/nx_platform.h"
+#endif
 #include "common/assert.h"
 #include "common/elf_info.h"
 #include "common/logging/log.h"
@@ -141,6 +144,14 @@ s32 PS4_SYSV_ABI sceVideoOutRegisterBuffers(s32 handle, s32 startIndex, void* co
 
 s32 PS4_SYSV_ABI sceVideoOutSetFlipRate(s32 handle, s32 rate) {
     LOG_TRACE(Lib_VideoOut, "called");
+#ifdef __SWITCH__
+    // The game asking for 30 fps (rate 1) or 20 fps (rate 2) shows in the run log.
+    static s32 last_rate = -1;
+    if (rate != last_rate) {
+        last_rate = rate;
+        nx_platform_trace("VideoOut: game set flip rate %d (%d fps)\n", rate, 60 / (rate + 1));
+    }
+#endif
     driver->GetPort(handle)->flip_rate = rate;
     return ORBIS_OK;
 }
