@@ -1697,12 +1697,17 @@ bool Rasterizer::TryKnownCompute(const Shader::Info& info) {
             auto* out = reinterpret_cast<u32*>(written.base_address);
             const u64 bytes = count * sizeof(u32);
             if (count) {
+                // Runs every frame on 8 MiB: hashing it all cost ~20 ms a frame. Draws never write back to guest
+                // memory, so a fill that already happened only needs a sampled check (64 dwords).
                 auto& last = last_fills[written.base_address];
-                if (last.bytes != bytes || last.value != value ||
-                    last.hash != HashGuestRange(reinterpret_cast<const u8*>(out), bytes)) {
+                bool same = last.bytes == bytes && last.value == value;
+                for (u64 k = 0; same && k < 64; ++k) {
+                    same = out[(count - 1) * k / 63] == value;
+                }
+                if (!same) {
                     watch->BeforeHostWrite(written.base_address, bytes);
                     std::fill(out, out + count, value);
-                    last = {bytes, value, HashGuestRange(reinterpret_cast<const u8*>(out), bytes)};
+                    last = {bytes, value, 0};
                 }
                 const Image* cleared = ClearFilledImage(written.base_address, bytes, value);
                 texture_cache.NoteGpuWrite(written.base_address, bytes, cleared);
