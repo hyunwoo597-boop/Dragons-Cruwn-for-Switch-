@@ -603,6 +603,7 @@ std::vector<RowRef> RowsOf(Page page, const CheatRows& cheats) {
         if (page == Page::Settings) {
             const char* root = nx_platform_root();
             if (root && std::strcmp(root, "sdmc:/switch/ps4nx/CUSA03873") == 0) {
+                nx("ODIN_FPS");
                 nx("ODIN_RESOLUTION");
                 const char* sched = std::getenv("DCP_NX_SCHED");
                 if (!sched || !*sched || !std::strcmp(sched, "split")) nx("ODIN_WORKERS");
@@ -869,6 +870,8 @@ void ChangeNx(const DcpOptions::NxSetting& setting, int direction) {
         nx_restart_pending = true;
     } else if (std::strcmp(setting.env_key, "VSYNC") == 0) {
         DcpSettings::Get().vsync = (std::strcmp(val, "0") != 0);
+    } else if (std::strcmp(setting.env_key, "ODIN_FPS") == 0) {
+        nx_odin_fps_cap = std::atoi(val);
     } else if (std::strcmp(setting.env_key, "NX_BOOST") == 0) {
         nx_platform_set_boost(std::strcmp(val, "0") != 0 ? 1 : 0);
     } else if (std::strcmp(setting.env_key, "PAD_MAP") == 0) {

@@ -276,6 +276,7 @@ static void nx_cpu_register(const char *name);
 /* Only the installed Odin Asia title has this worker pool. Latch the policy
  * once so saving a menu choice cannot split a running pool across policies. */
 int nx_odin_fast;
+volatile int nx_odin_fps_cap;
 static int odin_pool, odin_balance;
 static void odin_init_workers(const char *root, const char *sched, const char *choice) {
     odin_pool = root && !strcmp(root, "sdmc:/switch/ps4nx/CUSA03873");
@@ -716,6 +717,12 @@ void nx_platform_init(void) {
     nx_odin_fast = !strcmp(nx_platform_root(), "sdmc:/switch/ps4nx/CUSA03873") &&
                    (!perf || strcmp(perf, "0"));
     odin_init_workers(nx_platform_root(), getenv("DCP_NX_SCHED"), getenv("DCP_ODIN_WORKERS"));
+    if (!strcmp(nx_platform_root(), "sdmc:/switch/ps4nx/CUSA03873")) {
+        const char *cap = getenv("DCP_ODIN_FPS");
+        nx_odin_fps_cap = cap && *cap ? atoi(cap) : 50; /* default: 50 fps */
+        if (nx_odin_fps_cap < 0 || nx_odin_fps_cap > 60) nx_odin_fps_cap = 0;
+        nx_platform_trace("Odin: frame cap %d fps\n", nx_odin_fps_cap);
+    }
     {
         const char *logging = getenv("DCP_LOG_RECORDING");
         /* Keep startup/crash diagnostics for the experimental Odin title, even

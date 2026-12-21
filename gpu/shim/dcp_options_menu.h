@@ -440,7 +440,9 @@ inline constexpr Choice kNxChatChoices[] = {{"1", "On"}, {"0", "Off"}};
 inline constexpr Choice kNxTexHalfChoices[] = {{"1", "Optimized"}, {"0", "Original"}};
 inline constexpr Choice kOdinResolution[] = {{"1080p", "1080p"}, {"720p", "720p"}};
 inline constexpr Choice kOdinWorkers[] = {{"balanced", "Distribute"}, {"split", "Original"}};
-inline constexpr std::array<NxSetting, 20> kNxSettings{{
+inline constexpr Choice kOdinFps[] = {{"50", "50 FPS"}, {"0", "Off"}};
+inline constexpr std::array<NxSetting, 21> kNxSettings{{
+    {"ODIN_FPS", "Frame limit", "50 FPS keeps the frame rate steady.", Apply::Live, kOdinFps},
     {"ODIN_RESOLUTION", "Resolution", "Resolution changes apply after a restart.",
      Apply::Restart, kOdinResolution},
     {"ODIN_WORKERS", "Thread scheduler", "Distribute rendering work across three cores after restart.",
