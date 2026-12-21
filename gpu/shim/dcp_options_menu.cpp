@@ -603,7 +603,6 @@ std::vector<RowRef> RowsOf(Page page, const CheatRows& cheats) {
         if (page == Page::Settings) {
             const char* root = nx_platform_root();
             if (root && std::strcmp(root, "sdmc:/switch/ps4nx/CUSA03873") == 0) {
-                nx("ODIN_FPS");
                 nx("ODIN_RESOLUTION");
                 const char* sched = std::getenv("DCP_NX_SCHED");
                 if (!sched || !*sched || !std::strcmp(sched, "split")) nx("ODIN_WORKERS");

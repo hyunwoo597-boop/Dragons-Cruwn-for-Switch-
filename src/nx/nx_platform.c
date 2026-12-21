@@ -739,8 +739,10 @@ void nx_platform_init(void) {
                    (!perf || strcmp(perf, "0"));
     odin_init_workers(nx_platform_root(), getenv("DCP_NX_SCHED"), getenv("DCP_ODIN_WORKERS"));
     if (!strcmp(nx_platform_root(), "sdmc:/switch/ps4nx/CUSA03873")) {
-        const char *cap = getenv("DCP_ODIN_FPS");
-        nx_odin_fps_cap = cap && *cap ? atoi(cap) : 50; /* default: 50 fps */
+        /* Off: the game counts time in frames, so a 50 fps cap slowed it and put voices ahead of the subtitles.
+         * Kept for tests only (ODIN_FPS_TEST=50 in nx.ini). */
+        const char *cap = getenv("DCP_ODIN_FPS_TEST");
+        nx_odin_fps_cap = cap && *cap ? atoi(cap) : 0;
         if (nx_odin_fps_cap < 0 || nx_odin_fps_cap > 60) nx_odin_fps_cap = 0;
         nx_platform_trace("Odin: frame cap %d fps\n", nx_odin_fps_cap);
     }

@@ -39,6 +39,10 @@ constexpr u32 MaxVertexAttributes = 16;
 constexpr u32 ConstantAttributeDivisor = 0x7FFFFFFF;
 /// Dragon's buffer clear: one value into dim_x * 64 dwords. There is no compute stage to run it on.
 constexpr u64 BufferFillShader = 0x8d304694;
+// Odin Sphere: clears its 1920x1080 display buffer every frame with this compute shader (decoded from the eboot):
+// out[i] = first dword of the 16-byte buffer, for i below the dword in the 4-byte buffer. Skipped, the old frame
+// stays under the boot notice's blended background as stray lines.
+constexpr u64 OdinClearShader = 0x23e94b0b;
 /// The SRT walker's handler comes after this one (priority 1).
 constexpr u32 WatchFaultPriority = 0;
 
@@ -1667,6 +1671,50 @@ bool Rasterizer::TryKnownCompute(const Shader::Info& info) {
     if (!written_guest) {
         return false;
     }
+    if (info.pgm_hash == OdinClearShader && info.images.empty()) {
+        const AmdGpu::Buffer* value_buf = nullptr;
+        const AmdGpu::Buffer* count_buf = nullptr;
+        std::array<AmdGpu::Buffer, 2> reads{};
+        u32 n = 0;
+        for (const auto& desc : info.buffers) {
+            if (desc.IsSpecial() || desc.is_written || n == reads.size()) continue;
+            reads[n++] = desc.GetSharp(info);
+        }
+        for (u32 k = 0; k < n; ++k) {
+            if (reads[k].GetSize() >= 16 && !value_buf) value_buf = &reads[k];
+            else if (reads[k].GetSize() >= 4 && reads[k].GetSize() < 16 && !count_buf) count_buf = &reads[k];
+        }
+        if (value_buf && count_buf && written.base_address >= 0x100000 && value_buf->base_address >= 0x100000 &&
+            count_buf->base_address >= 0x100000 && AmdGpu::NumBitsPerElement(written.GetDataFmt()) == 32) {
+            const auto& cs = liverpool->GetCsRegs();
+            const u64 threads = u64(cs.dim_x) * cs.num_thread_x.full;
+            const u32 wanted = *reinterpret_cast<const u32*>(count_buf->base_address);
+            const u64 count = std::min<u64>({threads, u64(wanted), written.GetSize() / 4});
+            const u32 value = *reinterpret_cast<const u32*>(value_buf->base_address);
+            auto* out = reinterpret_cast<u32*>(written.base_address);
+            const u64 bytes = count * sizeof(u32);
+            if (count) {
+                auto& last = last_fills[written.base_address];
+                if (last.bytes != bytes || last.value != value ||
+                    last.hash != HashGuestRange(reinterpret_cast<const u8*>(out), bytes)) {
+                    watch->BeforeHostWrite(written.base_address, bytes);
+                    std::fill(out, out + count, value);
+                    last = {bytes, value, HashGuestRange(reinterpret_cast<const u8*>(out), bytes)};
+                }
+                const Image* cleared = ClearFilledImage(written.base_address, bytes, value);
+                texture_cache.NoteGpuWrite(written.base_address, bytes, cleared);
+#ifdef __SWITCH__
+                static bool logged = false;
+                if (!logged) {
+                    logged = true;
+                    nx_platform_trace("Odin: display clear emulated (%llu dwords, value %#x, %s)\n",
+                                      (unsigned long long)count, value, cleared ? "GL clear" : "memory");
+                }
+#endif
+            }
+            return true;
+        }
+    }
     if (!reads_meta && !info.has_bitwise_xor && texture_cache.ClearMeta(written.base_address)) {
         return true;
     }
@@ -1907,7 +1955,12 @@ void Rasterizer::OnFlip() {
         std::fprintf(trace_file, "=== OnFlip (draws_traced=%u) ===\n", trace_draw_idx);
     }
 #ifdef __SWITCH__
-    if (OdinPerf::Odin()) {
+    // Off unless ODIN_TRACE=1 in nx.ini.
+    static const bool odin_trace = OdinPerf::Odin() && [] {
+        const char* v = std::getenv("DCP_ODIN_TRACE");
+        return v && v[0] == '1';
+    }();
+    if (odin_trace) {
         static u32 flips = 0;
         static bool tracing = false;
         ++flips;
