@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <thread>
 #include <time.h>
 #ifdef _WIN32
@@ -794,6 +795,18 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
 #ifdef __SWITCH__
     DcpFramePacing::FrameLimiter odin_cap{0, std::chrono::steady_clock::now()};
     int odin_cap_fps = 0;
+    // Odin Sphere: a frame that misses a vblank waited for the next one, so 35 ms of work showed as 50 ms
+    // (fps stuck at exactly 30 or 20). Flips are taken as soon as they arrive instead, never closer than one
+    // vblank period apart, so the game still never runs above 60. ODIN_FLIP_NOW=0 in nx.ini turns it off.
+    const bool odin_flip_now = [] {
+        const char* root = nx_platform_root();
+        if (!root || std::strcmp(root, "sdmc:/switch/ps4nx/CUSA03873") != 0) return false;
+        const char* v = std::getenv("DCP_ODIN_FLIP_NOW");
+        const bool on = !(v && v[0] == '0');
+        nx_platform_trace("Odin: flips %s\n", on ? "taken as soon as ready" : "on vblank");
+        return on;
+    }();
+    auto last_flip = std::chrono::steady_clock::now();
 #endif
     while (!token.stop_requested()) {
         timer.Start();
@@ -843,6 +856,12 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
 
         // Check if it's time to take a request.
         auto& vblank_status = main_port.vblank_status;
+#ifdef __SWITCH__
+        // A flip taken mid-tick blocks the tick's own flip until a full period has passed.
+        if (odin_flip_now && std::chrono::steady_clock::now() - last_flip < vblank_period - std::chrono::milliseconds(2)) {
+            cap_holds = true;
+        }
+#endif
         if (!cap_holds && vblank_status.count % (main_port.flip_rate + 1) == 0 && !FlipWaitsForPresenter()) {
             const auto request = receive_request();
             if (!request) {
@@ -869,6 +888,9 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
 #endif
                 Flip(request);
                 FRAME_END;
+#ifdef __SWITCH__
+                last_flip = std::chrono::steady_clock::now();
+#endif
             }
         }
 
@@ -910,6 +932,29 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
             RepeatLastFrame();
         }
 
+#ifdef __SWITCH__
+        // Rest of the tick: a frame finished now is shown now, once a full period has passed since the last flip.
+        while (odin_flip_now && main_port.flip_rate == 0 && !token.stop_requested()) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now + std::chrono::microseconds(700) >= tick_deadline) break;
+            if (now - last_flip >= vblank_period) {
+                bool pending;
+                {
+                    std::scoped_lock lk{mutex};
+                    pending = !requests.empty();
+                }
+                if (pending) {
+                    if (const auto request = receive_request()) {
+                        Flip(request);
+                        FRAME_END;
+                        last_flip = std::chrono::steady_clock::now();
+                        continue;
+                    }
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+        }
+#endif
         timer.End();
     }
 }
