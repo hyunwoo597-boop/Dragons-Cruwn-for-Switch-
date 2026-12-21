@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #ifdef __SWITCH__
+#include "video_core/renderer_opengl/odin_resolution.h"
 #include "../../../../launcher/game_texture.h"
 #include "../../../../src/texhalf_codec.h"
 #endif
@@ -270,8 +271,8 @@ bool TextureCache::Allocate(Image& image) {
     auto alloc_levels = [&] {
         state.BindForEdit(image.target, image.handle);
         for (u32 level = 0; level < levels; ++level) {
-            const GLsizei width = GLsizei(std::max(info.size.width >> (level + shrink), 1u));
-            const GLsizei height = GLsizei(std::max(info.size.height >> (level + shrink), 1u));
+            const GLsizei width = image.odin720 ? 1280 : GLsizei(std::max(info.size.width >> (level + shrink), 1u));
+            const GLsizei height = image.odin720 ? 720 : GLsizei(std::max(info.size.height >> (level + shrink), 1u));
             const GLsizei depth = image.target == GL_TEXTURE_3D
                                       ? GLsizei(std::max(info.size.depth >> level, 1u))
                                       : GLsizei(layers);
@@ -366,7 +367,7 @@ bool TextureCache::Allocate(Image& image) {
 #endif
 }
 
-Image* TextureCache::Create(const VideoCore::ImageInfo& info, GLenum target) {
+Image* TextureCache::Create(const VideoCore::ImageInfo& info, GLenum target, bool is_target) {
     const auto* format = FindTextureFormat(info.pixel_format, gles);
     // ANGLE's Direct3D backends refuse a block compressed base level that is not whole blocks.
     const bool unusable = gles && format &&
@@ -385,6 +386,16 @@ Image* TextureCache::Create(const VideoCore::ImageInfo& info, GLenum target) {
     image->info = info;
     image->target = target;
     image->format = format;
+    image->odin720 = OdinResolution::enabled && is_target && target == GL_TEXTURE_2D &&
+        OdinResolution::FullSize(info.size.width, info.size.height) && !format->compressed &&
+        info.resources.levels <= 1 && info.resources.layers <= 1;
+#ifdef __SWITCH__
+    if (image->odin720) {
+        static unsigned reports = 0;
+        if (reports++ < 12) nx_platform_trace("Odin: %s target %ux%u -> 1280x720\n",
+            info.props.is_depth ? "depth" : "color", info.size.width, info.size.height);
+    }
+#endif
     image->is_srgb = IsSrgbFormat(info.pixel_format);
     Allocate(*image);
     image->last_used_frame = frame;
@@ -421,6 +432,11 @@ Image* TextureCache::Find(const VideoCore::ImageInfo& info, GLenum target, bool 
         Image* exact = nullptr;
         for (auto& candidate : it->second) {
             const auto& known = candidate->info;
+            // A texture view may have been sampled before its first use as a target.
+            if (OdinResolution::enabled && is_target && !candidate->odin720 &&
+                OdinResolution::FullSize(info.size.width, info.size.height) &&
+                info.resources.levels <= 1 && info.resources.layers <= 1 && !candidate->format->compressed)
+                continue;
             if (known.size.width != info.size.width || candidate->target != target ||
                 (is_target && known.props.is_depth != info.props.is_depth)) {
                 continue;
@@ -461,7 +477,7 @@ Image* TextureCache::Find(const VideoCore::ImageInfo& info, GLenum target, bool 
             return exact;
         }
     }
-    return Create(info, target);
+    return Create(info, target, is_target);
 }
 
 void TextureCache::NoteHostWrite(VAddr address, u64 size) {
@@ -893,6 +909,23 @@ void TextureCache::UploadLevel(Image& image, u32 level, const u8* data, u32 pitc
                           format->format, format->type, data);
         break;
     case GL_TEXTURE_2D: {
+        if (image.odin720) {
+            if (pitch < 1920 || rows < 1080 || !element_bytes) break;
+            // Keep guest tiling, pitch and hashes intact. Reduce only the final linear upload.
+            gl::PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+            gl::PixelStorei(GL_UNPACK_IMAGE_HEIGHT, 0);
+            std::vector<u8> band(1280u * 24 * element_bytes);
+            for (u32 y = 0; y < 720; y += 24) {
+                for (u32 j = 0; j < 24; ++j) {
+                    const u8* src = data + size_t(OdinResolution::SourcePixel(y+j)) * pitch * element_bytes;
+                    for (u32 x = 0; x < 1280; ++x)
+                        std::memcpy(band.data() + (j*1280+x)*element_bytes,
+                                    src + OdinResolution::SourcePixel(x)*element_bytes, element_bytes);
+                }
+                gl::TexSubImage2D(GL_TEXTURE_2D, 0, 0, GLint(y), 1280, 24, format->format, format->type, band.data());
+            }
+            break;
+        }
         const size_t row_bytes = size_t(pitch) * element_bytes;
         const u32 band_rows = std::max<u32>(u32(UploadBand / std::max<size_t>(row_bytes, 1)), 1u);
         for (u32 row = 0; row < u32(height); row += band_rows) {

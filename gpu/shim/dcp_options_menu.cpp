@@ -601,6 +601,12 @@ std::vector<RowRef> RowsOf(Page page, const CheatRows& cheats) {
                 if (key == DcpOptions::kNxSettings[i].env_key) rows.push_back({Kind::NxSetting, i});
         };
         if (page == Page::Settings) {
+            const char* root = nx_platform_root();
+            if (root && std::strcmp(root, "sdmc:/switch/ps4nx/CUSA03873") == 0) {
+                nx("ODIN_RESOLUTION");
+                const char* sched = std::getenv("DCP_NX_SCHED");
+                if (!sched || !*sched || !std::strcmp(sched, "split")) nx("ODIN_WORKERS");
+            }
             // Frame rate in a corner (not kept over a restart): to tell whether the GPU or the CPU sets the pace.
             rows.push_back({Kind::Setting, size_t(DcpOptions::Id::FrameCounter)});
             nx("TEX_HALF"); // big textures at half resolution (BC7, and BC3 for Odin Sphere)
@@ -830,6 +836,10 @@ std::string NxShown(const DcpOptions::NxSetting& setting) {
     char var[64];
     std::snprintf(var, sizeof(var), "DCP_%s", setting.env_key);
     const char* env = std::getenv(var);
+    if (std::strcmp(setting.env_key, "ODIN_WORKERS") == 0)
+        return !env || !*env || !std::strcmp(env, "balanced") ? "balanced" : "split";
+    if (std::strcmp(setting.env_key, "ODIN_RESOLUTION") == 0)
+        return env && std::strcmp(env, "720p") == 0 ? "720p" : "1080p";
     if (!env || !*env) {
         if (std::strcmp(setting.env_key, "VSYNC") == 0) {
             return DcpSettings::Get().vsync ? "1" : "0";

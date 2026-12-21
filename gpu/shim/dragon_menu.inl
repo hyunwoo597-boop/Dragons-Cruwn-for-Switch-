@@ -35,6 +35,7 @@ MenuIcon IconForRow(const RowRef& row) {
     }
     if (row.kind == Kind::NxSetting) {
         std::string_view key = DcpOptions::kNxSettings[row.index].env_key;
+        if (key == "ODIN_RESOLUTION") return MenuIcon::Screen;
         if (key == "VOICE" || key == "VOICE_PTT") return MenuIcon::Mic;
         if (key == "CHAT") return MenuIcon::Message;
         if (key == "CROSSPLAY") return MenuIcon::Globe;

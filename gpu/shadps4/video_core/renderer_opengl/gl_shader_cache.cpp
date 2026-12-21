@@ -451,6 +451,7 @@ GraphicsProgram* ShaderCache::Link(StageModule* vertex, StageModule* fragment,
     out.fs.user_data = gl::GetUniformLocation(program, "fs_ud");
     out.fs.buffers = gl::GetUniformLocation(program, "fs_buffers");
     out.transform = gl::GetUniformLocation(program, "vs_transform");
+    out.odin_coord = gl::GetUniformLocation(program, "odin_coord");
     out.flip_y = gl::GetUniformLocation(program, "vs_flip_y");
     out.base_vertex = gl::GetUniformLocation(program, "vs_base_vertex");
     out.base_instance = gl::GetUniformLocation(program, "vs_base_instance");

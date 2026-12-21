@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "video_core/renderer_opengl/odin_resolution.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -233,6 +234,41 @@ void main() {
     color = vec4(encode(texel.rgb), 1.0);
 }
 )";
+
+#if defined(__SWITCH__) && defined(DCP_SWITCH_OPENGL_ONLY)
+// Odin KO boot notice only. Estimate a scanline from the empty margins.
+// Reject one-sided edges and wide bands. Keep foreground above the estimated
+// line, restoring clipped strokes from vertically adjacent pixels.
+constexpr const char* OdinNoticeFragment = R"(
+in vec2 uv;
+out vec4 color;
+uniform sampler2D source;
+vec3 atRow(float x, float y) {
+    return textureLod(source, vec2(x, y), 0.0).rgb;
+}
+float peak(vec3 c) { return max(c.r, max(c.g, c.b)); }
+void main() {
+    vec3 c = atRow(uv.x, uv.y);
+    color = vec4(c, 1.0);
+    if (abs(uv.y - 0.5) > 0.31) return;
+    float dy = 5.0 / float(textureSize(source, 0).y);
+    float l = 0.035, r = 0.965;
+    vec3 left = atRow(l, uv.y), right = atRow(r, uv.y);
+    if (peak(abs(left-right)) > 0.075 || peak(left) < 0.024) return;
+    vec3 a = atRow(l, uv.y-dy), b = atRow(l, uv.y+dy);
+    vec3 d = atRow(r, uv.y-dy), e = atRow(r, uv.y+dy);
+    if (peak(max(max(a,b), max(d,e))) > 0.12) return;
+    vec3 line = min(left-max(a,b), right-max(d,e));
+    if (min(line.r, min(line.g, line.b)) < 0.018) return;
+    if (peak(abs(atRow(0.075,uv.y)-left)) > 0.08 ||
+        peak(abs(atRow(0.925,uv.y)-right)) > 0.08) return;
+    vec3 nearLo = atRow(uv.x, uv.y - dy * 0.6);
+    vec3 nearHi = atRow(uv.x, uv.y + dy * 0.6);
+    vec3 floorColor = min(c, min(nearLo, nearHi));
+    color.rgb = max(floorColor, c - line);
+}
+)";
+#endif
 
 constexpr const char* ShowFragment = R"(
 in vec2 uv;
@@ -522,6 +558,20 @@ void Presenter::CreatePasses() {
     gl::GenVertexArrays(1, &vertex_array);
     prepare_program = BuildProgram(FullscreenVertex, PrepareFragment);
     show_program = BuildProgram(FullscreenVertex, ShowFragment);
+#if defined(__SWITCH__) && defined(DCP_SWITCH_OPENGL_ONLY)
+    const char* root = nx_platform_root();
+    if (root && std::strcmp(root, "sdmc:/switch/ps4nx/CUSA03873") == 0 &&
+        !(DcpSettings::Get().features.load() & DcpSettings::DcpTitle)) {
+        OdinResolution::enabled = OdinResolution::Requested(root, false, std::getenv("DCP_ODIN_RESOLUTION"));
+        nx_platform_trace("Odin: selected %s (restart setting)\n", OdinResolution::enabled ? "720p" : "1080p");
+        odin_notice_program = BuildProgram(FullscreenVertex, OdinNoticeFragment);
+        rasterizer->State().UseProgram(odin_notice_program);
+        gl::Uniform1i(gl::GetUniformLocation(odin_notice_program, "source"), 0);
+        gl::Uniform1f(gl::GetUniformLocation(odin_notice_program, "flip_v"), 1.0f);
+        odin_notice_frames = 600;
+        nx_platform_trace("Odin: notice filter armed for first 600 game frames\n");
+    }
+#endif
     prepare_gamma = gl::GetUniformLocation(prepare_program, "gamma");
     prepare_swap = gl::GetUniformLocation(prepare_program, "swap_red_blue");
     prepare_decode = gl::GetUniformLocation(prepare_program, "decode_input");
@@ -566,7 +616,8 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     }
     Frame& frame = frames[next_frame];
     next_frame = (next_frame + 1) % u32(frames.size());
-    const u32 width = image->info.size.width, height = image->info.size.height;
+    const u32 width = image->odin720 ? 1280u : image->info.size.width;
+    const u32 height = image->odin720 ? 720u : image->info.size.height;
     GlState& state = rasterizer->State();
     rasterizer->ResetState();
     state.BindFramebuffer(frame.framebuffer);
@@ -672,7 +723,17 @@ void Presenter::Show(const Frame& frame, bool is_game_frame) {
         progress.destination_origin = DcpPresent::Pack({u32(area.x), u32(area.y)});
         progress.destination_surface = DcpPresent::Pack({u32(window_width), u32(window_height)});
         state.BindVertexArray(vertex_array);
-        state.UseProgram(show_program);
+        GLuint display = show_program;
+#if defined(__SWITCH__) && defined(DCP_SWITCH_OPENGL_ONLY)
+        if (is_game_frame && odin_notice_frames) {
+            if ((frame.width == 1920 && frame.height == 1080) ||
+                (frame.width == 1280 && frame.height == 720)) display = odin_notice_program;
+            if (--odin_notice_frames == 0) {
+                nx_platform_trace("Odin: notice filter ended\n");
+            }
+        }
+#endif
+        state.UseProgram(display);
         state.BindTexture(0, GL_TEXTURE_2D, frame.texture);
         state.BindSampler(0, linear_sampler);
         gl::DrawArrays(GL_TRIANGLES, 0, 3);

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "video_core/renderer_opengl/odin_resolution.h"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -368,7 +369,12 @@ void Rasterizer::Resolve() {
     state.ColorMask(0, 0xF);
     const GLint width = GLint(std::min(source->info.size.width, target->info.size.width));
     const GLint height = GLint(std::min(source->info.size.height, target->info.size.height));
-    gl::BlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    const auto extent = [](const Image* im, GLint v, GLint limit) {
+        return im->odin720 ? std::min(OdinResolution::Edge(v), limit) : v;
+    };
+    gl::BlitFramebuffer(0, 0, extent(source,width,1280), extent(source,height,720),
+                        0, 0, extent(target,width,1280), extent(target,height,720),
+                        GL_COLOR_BUFFER_BIT, GL_NEAREST);
 }
 
 // Mesa 20.1 (Switch) dereferences NULL inside glFramebufferTexture2D when the texture's level 0
@@ -666,7 +672,7 @@ u32 Rasterizer::BindTexture(const Shader::Info& info,
     }
     if (combined.sampler == Shader::Backend::GLSL::NoSampler) {
         state.BindSampler(unit, 0);
-        return image->downscale;
+        return image->odin720 ? 2u : image->downscale;
     }
     const auto sampler = info.samplers[combined.sampler].GetSharp(info);
     // OpenGL ES calls these incomplete under a linear filter, where desktop drivers filter anyway.
@@ -675,7 +681,7 @@ u32 Rasterizer::BindTexture(const Shader::Info& info,
                                        number_class == AmdGpu::NumberClass::Uint ||
                                        number_class == AmdGpu::NumberClass::Sint);
     state.BindSampler(unit, SamplerFor(sampler, combined.shadow, desc.is_depth, nearest_only));
-    return image->downscale;
+    return image->odin720 ? 2u : image->downscale;
 }
 
 void Rasterizer::BindStage(const Shader::Info& info, StageLocations& locations,
@@ -1043,7 +1049,7 @@ bool Rasterizer::PrepareIndexedRectangles(const GraphicsProgram& program, u32 in
     return true;
 }
 
-void Rasterizer::ApplyViewportScissor(GraphicsProgram& program) {
+void Rasterizer::ApplyViewportScissor(GraphicsProgram& program, bool scaled) {
     const auto& regs = liverpool->regs;
     const auto& control = regs.viewport_control;
     const bool offset_enabled = !regs.window_scissor.window_offset_disable;
@@ -1081,17 +1087,19 @@ void Rasterizer::ApplyViewportScissor(GraphicsProgram& program) {
     const float xscale = viewport && control.xscale_enable ? viewport->xscale : 1.0f;
     const float yoffset = viewport && control.yoffset_enable ? viewport->yoffset : 0.0f;
     const float yscale = viewport && control.yscale_enable ? viewport->yscale : 1.0f;
+    const auto edge = [scaled](GLint v) { return scaled ? OdinResolution::Edge(v) : v; };
     if (!viewport) {
         state.Viewport(0, 0, 1, 1);
         left = top = right = bottom = 0;
     } else if (regs.IsClipDisabled()) {
-        state.Viewport(0, 0, GLsizei(max_viewport_width), GLsizei(max_viewport_height));
+        state.Viewport(0, 0, edge(GLsizei(max_viewport_width)), edge(GLsizei(max_viewport_height)));
     } else {
         // OpenGL needs a positive height: a negative one becomes a flip in the vertex stage.
         const float width = std::abs(2.0f * xscale);
         const float height = std::abs(2.0f * yscale);
-        state.Viewport(GLint(xoffset - std::abs(xscale)), GLint(yoffset - std::abs(yscale)),
-                       GLsizei(width), GLsizei(height));
+        const GLint x = GLint(xoffset - std::abs(xscale)), y = GLint(yoffset - std::abs(yscale));
+        state.Viewport(edge(x), edge(y), edge(x + GLsizei(width)) - edge(x),
+                       edge(y + GLsizei(height)) - edge(y));
         flip_y = yscale < 0.0f ? -1.0f : 1.0f;
     }
     if (viewport) {
@@ -1111,7 +1119,10 @@ void Rasterizer::ApplyViewportScissor(GraphicsProgram& program) {
         gl::Uniform4f(program.transform, xoffset, yoffset, xscale, yscale);
     }
     state.Enable(GlState::Cap::ScissorTest, true);
-    state.Scissor(left, top, std::max(right - left, 0), std::max(bottom - top, 0));
+    state.Scissor(edge(left), edge(top), std::max(edge(right) - edge(left), 0),
+                  std::max(edge(bottom) - edge(top), 0));
+    if (program.odin_coord >= 0 && UniformChanged(program.sent_odin_coord, scaled ? 1.5f : 1.0f))
+        gl::Uniform1f(program.odin_coord, scaled ? 1.5f : 1.0f);
 }
 
 void Rasterizer::ApplyDepthStencil() {
@@ -1477,7 +1488,15 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
         gl::Uniform1ui(program->base_instance, instance_offset);
     }
     ClearTargets(targets);
-    ApplyViewportScissor(*program);
+    bool scaled = false;
+    if (OdinResolution::enabled) {
+        const Image* primary = targets.depth;
+        for (const Image* color : targets.color) {
+            if (color) { primary = color; break; }
+        }
+        scaled = primary && primary->odin720;
+    }
+    ApplyViewportScissor(*program, scaled);
     ApplyDepthStencil();
     ApplyRasterState();
     ApplyBlend(*program, targets);

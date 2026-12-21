@@ -374,6 +374,8 @@ OpenGL backend	OpenGL 방식
 GLES 3.2 uses the lighter client/ES shader path for faster frames.	GLES 3.2는 더 가벼운 셰이더 경로를 써서 더 빨라요.
 Audio output	소리 출력
 Disables Switch audio output for headless or silent testing.	끄면 소리를 내지 않아요 (테스트용).
+Distribute	분산
+Distribute rendering work across three cores after restart.	재시작 후 렌더링 작업을 세 코어에 분산합니다.
 Thread scheduler	스레드 배치
 Controls how emulated threads share Switch cores 0-2 and priorities.	게임 스레드가 스위치 코어 0-2를 나눠 쓰는 방식이에요.
 GPU thread	GPU 스레드

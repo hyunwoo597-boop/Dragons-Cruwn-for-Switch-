@@ -46,6 +46,8 @@ struct GraphicsProgram {
     StageLocations vs;
     StageLocations fs;
     GLint transform = -1;
+    GLint odin_coord = -1;
+    std::optional<float> sent_odin_coord;
     GLint flip_y = -1;
     GLint base_vertex = -1;
     GLint base_instance = -1;

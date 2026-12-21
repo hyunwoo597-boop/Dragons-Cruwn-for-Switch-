@@ -438,7 +438,13 @@ inline constexpr Choice kNxVoicePttChoices[] = {{"ZL", "ZL"}, {"7", "L stick cli
 inline constexpr Choice kNxCameraFollowChoices[] = {{"0", "Off"}, {"1", "On"}};
 inline constexpr Choice kNxChatChoices[] = {{"1", "On"}, {"0", "Off"}};
 inline constexpr Choice kNxTexHalfChoices[] = {{"1", "Optimized"}, {"0", "Original"}};
-inline constexpr std::array<NxSetting, 18> kNxSettings{{
+inline constexpr Choice kOdinResolution[] = {{"1080p", "1080p"}, {"720p", "720p"}};
+inline constexpr Choice kOdinWorkers[] = {{"balanced", "Distribute"}, {"split", "Original"}};
+inline constexpr std::array<NxSetting, 20> kNxSettings{{
+    {"ODIN_RESOLUTION", "Resolution", "Resolution changes apply after a restart.",
+     Apply::Restart, kOdinResolution},
+    {"ODIN_WORKERS", "Thread scheduler", "Distribute rendering work across three cores after restart.",
+     Apply::Restart, kOdinWorkers},
     {"TEX_HALF", "Big textures", "Optimized keeps the game's largest pictures (4096-pixel character and stage atlases) at half resolution: a quarter of the GPU memory, fewer freezes and missing pictures in long sessions. Original keeps them whole.",
      Apply::Restart, kNxTexHalfChoices},
     {"NX_SAFE", "Boot mode", "Performance enables faster ARM64/dynarec hooks. Safe disables them.",
