@@ -165,6 +165,13 @@ void Liverpool::Process(std::stop_token stoken) {
 
         curr_qid = -1;
 
+        // Frame ends requested so far: every submission before them is queued now, so this pass decodes it.
+        u64 dones_seen = 0;
+        {
+            std::scoped_lock lk{submit_mutex};
+            dones_seen = dones_requested;
+        }
+
         while (num_submits || num_commands) {
             ProcessCommands();
 
@@ -221,7 +228,12 @@ void Liverpool::Process(std::stop_token stoken) {
             if (num_submits == 0) {
                 work_retired = true;
             }
+            // Frame ends seen before this pass: their work was decoded and its labels written above.
+            if (dones_seen > dones_processed) {
+                dones_processed = dones_seen;
+            }
         }
+        done_cv.notify_all();
         DcpStats::gpu_idle_signals.fetch_add(1, std::memory_order_relaxed);
         Platform::IrqC::Instance()->Signal(Platform::InterruptId::GpuIdle);
     }

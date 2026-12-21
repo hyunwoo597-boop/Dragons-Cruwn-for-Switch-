@@ -512,7 +512,7 @@ int nx_platform_cpu_report_str(char *buf, size_t size) {
     /* Where the busiest guest threads spent the interval: running, blocked by kind, and "ready" (the rest:
      * runnable but waiting for a core, or in Box64/host code outside these waits). */
     if (g_wait_census) {
-        static const char *kinds[NXW_KINDS] = {"gpu", "cond", "sema", "flag", "sleep", "mutex"};
+        static const char *kinds[NXW_KINDS] = {"gpu", "cond", "sema", "flag", "sleep", "mutex", "submit", "yield"};
         int shown = 0;
         for (int k = 0; k < n && shown < 6; ++k) {
             if (strncmp(use[k].name, "Gpu", 3) == 0 || strncmp(use[k].name, "Presenter", 9) == 0) continue;

@@ -5,6 +5,12 @@
 #include <cstdio>
 
 #include "dcp_toggles.h"
+#include "nx/nx_wait.h"
+#ifdef __SWITCH__
+#include "nx/nx_platform.h"
+#endif
+#include <cstring>
+#include <cstdlib>
 #include "gnm_error.h"
 #include "gnmdriver.h"
 
@@ -103,6 +109,21 @@ static void WaitGpuIdle() {
     HLE_TRACE;
     NxHleSub("wait_idle");
     DcpStats::WaitTimer wait_timer{DcpStats::guest_gpu_wait_ns};
+    NXW_BEGIN();
+    struct NxwEnd {
+        uint64_t t0;
+        ~NxwEnd() {
+#ifdef __SWITCH__
+            nx_wait_end(NXW_SUBMIT, t0);
+#endif
+        }
+    } nxw_end{
+#ifdef __SWITCH__
+        nxw_t0
+#else
+        0
+#endif
+    };
     std::unique_lock lock{m_wait_idle};
     // dcp: a lost GpuIdle wakeup (seen under Ryujinx: lock set, GPU thread asleep with nothing
     // queued) blocked the guest forever. Re-check, and drop a lock the retired GPU left behind.
@@ -2399,6 +2420,32 @@ s32 PS4_SYSV_ABI sceGnmSubmitDone() {
     NxHleSub("submit_lock");
     std::scoped_lock lk{m_submit_lock};
     WaitGpuIdle();
+#ifdef __SWITCH__
+    // Odin Sphere test (ODIN_OVERLAP=1 in nx.ini): the guest builds and submits frame N+1 while the GPU thread
+    // still draws frame N, instead of waiting for the GPU to go idle. At most one frame stays in flight: frame
+    // N+1's end waits until frame N is fully done (its labels written).
+    static const bool odin_overlap = [] {
+        const char* root = nx_platform_root();
+        const char* v = std::getenv("DCP_ODIN_OVERLAP");
+        const bool on = root && std::strcmp(root, "sdmc:/switch/ps4nx/CUSA03873") == 0 && v && v[0] == '1';
+        if (root && std::strcmp(root, "sdmc:/switch/ps4nx/CUSA03873") == 0) {
+            nx_platform_trace("Odin: CPU/GPU frame overlap %s\n", on ? "on (test)" : "off");
+        }
+        return on;
+    }();
+    if (odin_overlap) {
+        const u64 index = liverpool->SubmitDone();
+        if (index > 1) {
+            NXW_BEGIN();
+            liverpool->WaitFramesDone(index - 1);
+            NXW_END(NXW_SUBMIT);
+        }
+        send_init_packet = true;
+        ++frames_submitted;
+        DebugState.IncGnmFrameNum();
+        return ORBIS_OK;
+    }
+#endif
     {
         std::unique_lock lk_idle{m_wait_idle};
         if (!liverpool->IsGpuIdle()) {
