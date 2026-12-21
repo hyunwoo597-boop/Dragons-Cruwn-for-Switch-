@@ -1760,6 +1760,30 @@ void Rasterizer::DispatchDirect() {
                      static_cast<unsigned long long>(info->pgm_hash), known ? 1 : 0);
     }
     if (!known) {
+#ifdef __SWITCH__
+        static u32 described = 0;
+        if (OdinPerf::Odin() && described < 4) {
+            ++described;
+            nx_platform_trace("OdinCompute: %#llx dims=%ux%ux%u threads=%ux%ux%u buffers=%zu images=%zu\n",
+                              (unsigned long long)info->pgm_hash, cs.dim_x, cs.dim_y, cs.dim_z,
+                              cs.num_thread_x.full, cs.num_thread_y.full, cs.num_thread_z.full,
+                              info->buffers.size(), info->images.size());
+            for (const auto& desc : info->buffers) {
+                if (desc.IsSpecial()) continue;
+                const auto sharp = desc.GetSharp(*info);
+                nx_platform_trace("OdinCompute:   buffer %#llx size=%u stride=%u written=%d fmt=%u meta=%d\n",
+                                  (unsigned long long)sharp.base_address, u32(sharp.GetSize()), u32(sharp.GetStride()),
+                                  desc.is_written ? 1 : 0, u32(sharp.GetDataFmt()),
+                                  texture_cache.IsMeta(sharp.base_address) ? 1 : 0);
+            }
+            for (const auto& desc : info->images) {
+                const auto image = desc.GetSharp(*info);
+                nx_platform_trace("OdinCompute:   image %#llx %ux%u written=%d\n",
+                                  (unsigned long long)image.Address(), u32(image.width + 1), u32(image.height + 1),
+                                  desc.is_written ? 1 : 0);
+            }
+        }
+#endif
         Report(fmt::format("compute shader {:#x} was skipped: OpenGL 3.3 has no compute stage",
                            info->pgm_hash));
     }
@@ -1861,10 +1885,49 @@ void Rasterizer::ForgetStreamCopies() {
     }
 }
 
+#ifdef __SWITCH__
+// Odin Sphere boot notice: the draws of two notice-screen frames go into the run log (OdinTrace lines),
+// to find what draws the stray lines there.
+static void OdinCopyToLog(const char* path, size_t limit) {
+    std::FILE* f = std::fopen(path, "r");
+    if (!f) return;
+    char line[900];
+    size_t total = 0;
+    while (std::fgets(line, sizeof line, f) && total < limit) {
+        total += std::strlen(line);
+        nx_platform_trace("OdinTrace: %s", line);
+    }
+    std::fclose(f);
+    std::remove(path);
+}
+#endif
+
 void Rasterizer::OnFlip() {
     if (trace_file) {
         std::fprintf(trace_file, "=== OnFlip (draws_traced=%u) ===\n", trace_draw_idx);
     }
+#ifdef __SWITCH__
+    if (OdinPerf::Odin()) {
+        static u32 flips = 0;
+        static bool tracing = false;
+        ++flips;
+        static const std::string base = [] {
+            const char* root = nx_platform_root();
+            return std::string(root ? root : "sdmc:/switch/ps4nx") + "/cache/odin_trace";
+        }();
+        if (tracing) {
+            EndDrawTrace((base + "_glsl.txt").c_str());
+            tracing = false;
+            OdinCopyToLog((base + ".txt").c_str(), 96 * 1024);
+            OdinCopyToLog((base + "_glsl.txt").c_str(), 160 * 1024);
+        }
+        if (flips == 90 || flips == 300) {
+            BeginDrawTrace((base + ".txt").c_str(), flips);
+            tracing = trace_file != nullptr;
+            nx_platform_trace("OdinTrace: tracing flip %u (%s)\n", flips, tracing ? "on" : "could not open");
+        }
+    }
+#endif
     watch->AdvanceFrame();
     texture_cache.NextFrame();
     ForgetStreamCopies();

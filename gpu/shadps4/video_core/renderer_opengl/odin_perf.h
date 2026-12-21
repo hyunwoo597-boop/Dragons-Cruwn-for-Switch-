@@ -4,8 +4,21 @@
 #include <cstring>
 #ifdef __SWITCH__
 extern "C" int nx_odin_fast;
+extern "C" const char* nx_platform_root(void);
 #endif
 namespace OdinPerf {
+// Odin Sphere on Switch, with or without the FIX04 fast paths (diagnostics).
+inline bool Odin() {
+#ifdef __SWITCH__
+    static const bool odin = [] {
+        const char* root = nx_platform_root();
+        return root && std::strcmp(root, "sdmc:/switch/ps4nx/CUSA03873") == 0;
+    }();
+    return odin;
+#else
+    return false;
+#endif
+}
 inline bool Active() {
 #ifdef __SWITCH__
     return nx_odin_fast != 0;
