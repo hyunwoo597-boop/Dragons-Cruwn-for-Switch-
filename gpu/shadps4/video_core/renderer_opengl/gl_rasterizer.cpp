@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "video_core/renderer_opengl/odin_resolution.h"
+#include "video_core/renderer_opengl/odin_perf.h"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -368,7 +370,12 @@ void Rasterizer::Resolve() {
     state.ColorMask(0, 0xF);
     const GLint width = GLint(std::min(source->info.size.width, target->info.size.width));
     const GLint height = GLint(std::min(source->info.size.height, target->info.size.height));
-    gl::BlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    const auto extent = [](const Image* im, GLint v, GLint limit) {
+        return im->odin720 ? std::min(OdinResolution::Edge(v), limit) : v;
+    };
+    gl::BlitFramebuffer(0, 0, extent(source,width,1280), extent(source,height,720),
+                        0, 0, extent(target,width,1280), extent(target,height,720),
+                        GL_COLOR_BUFFER_BIT, GL_NEAREST);
 }
 
 // Mesa 20.1 (Switch) dereferences NULL inside glFramebufferTexture2D when the texture's level 0
@@ -666,7 +673,7 @@ u32 Rasterizer::BindTexture(const Shader::Info& info,
     }
     if (combined.sampler == Shader::Backend::GLSL::NoSampler) {
         state.BindSampler(unit, 0);
-        return image->downscale;
+        return image->odin720 ? 2u : image->downscale;
     }
     const auto sampler = info.samplers[combined.sampler].GetSharp(info);
     // OpenGL ES calls these incomplete under a linear filter, where desktop drivers filter anyway.
@@ -675,7 +682,7 @@ u32 Rasterizer::BindTexture(const Shader::Info& info,
                                        number_class == AmdGpu::NumberClass::Uint ||
                                        number_class == AmdGpu::NumberClass::Sint);
     state.BindSampler(unit, SamplerFor(sampler, combined.shadow, desc.is_depth, nearest_only));
-    return image->downscale;
+    return image->odin720 ? 2u : image->downscale;
 }
 
 void Rasterizer::BindStage(const Shader::Info& info, StageLocations& locations,
@@ -694,7 +701,13 @@ void Rasterizer::BindStage(const Shader::Info& info, StageLocations& locations,
         }
     }
     if (locations.buffers >= 0) {
-        std::array<std::array<u32, 2>, Shader::NUM_BUFFERS> table{};
+        // Each linked program has a fixed list of buffer descriptors.
+        // Only initialize, compare and copy entries consumed by this stage.
+        std::array<std::array<u32, 2>, Shader::NUM_BUFFERS> table;
+        const size_t used = std::max<size_t>(info.buffers.size(), 1);
+        const bool fast_table = OdinPerf::Active();
+        if (!fast_table) table = {};
+        else if (info.buffers.empty()) table[0] = {};
         const auto& regs = liverpool->regs;
         for (u32 i = 0; i < info.buffers.size(); ++i) {
             const auto& desc = info.buffers[i];
@@ -746,12 +759,23 @@ void Rasterizer::BindStage(const Shader::Info& info, StageLocations& locations,
             }
             if (offset != StreamRing::NoOffset) {
                 table[i] = {offset / DwordAlignment, (size + 3) / DwordAlignment};
+            } else {
+                table[i] = {};
             }
         }
-        if (UniformChanged(locations.sent_buffers, table)) {
-            gl::Uniform2uiv(locations.buffers, GLsizei(std::max<size_t>(info.buffers.size(), 1)),
-                            table[0].data());
+        bool changed;
+        if (fast_table) {
+            auto& sent = locations.sent_buffers;
+            const size_t bytes = used * sizeof(table[0]);
+            changed = !sent || std::memcmp(sent->data(), table.data(), bytes) != 0;
+            if (changed) {
+                if (!sent) sent.emplace();
+                std::memcpy(sent->data(), table.data(), bytes);
+            }
+        } else {
+            changed = UniformChanged(locations.sent_buffers, table);
         }
+        if (changed) gl::Uniform2uiv(locations.buffers, GLsizei(used), table[0].data());
     }
     for (u32 i = 0; i < glsl.samplers.size(); ++i) {
         const u32 shift = BindTexture(info, glsl.samplers[i], locations.sampler_units[i]);
@@ -1043,7 +1067,7 @@ bool Rasterizer::PrepareIndexedRectangles(const GraphicsProgram& program, u32 in
     return true;
 }
 
-void Rasterizer::ApplyViewportScissor(GraphicsProgram& program) {
+void Rasterizer::ApplyViewportScissor(GraphicsProgram& program, bool scaled) {
     const auto& regs = liverpool->regs;
     const auto& control = regs.viewport_control;
     const bool offset_enabled = !regs.window_scissor.window_offset_disable;
@@ -1081,17 +1105,19 @@ void Rasterizer::ApplyViewportScissor(GraphicsProgram& program) {
     const float xscale = viewport && control.xscale_enable ? viewport->xscale : 1.0f;
     const float yoffset = viewport && control.yoffset_enable ? viewport->yoffset : 0.0f;
     const float yscale = viewport && control.yscale_enable ? viewport->yscale : 1.0f;
+    const auto edge = [scaled](GLint v) { return scaled ? OdinResolution::Edge(v) : v; };
     if (!viewport) {
         state.Viewport(0, 0, 1, 1);
         left = top = right = bottom = 0;
     } else if (regs.IsClipDisabled()) {
-        state.Viewport(0, 0, GLsizei(max_viewport_width), GLsizei(max_viewport_height));
+        state.Viewport(0, 0, edge(GLsizei(max_viewport_width)), edge(GLsizei(max_viewport_height)));
     } else {
         // OpenGL needs a positive height: a negative one becomes a flip in the vertex stage.
         const float width = std::abs(2.0f * xscale);
         const float height = std::abs(2.0f * yscale);
-        state.Viewport(GLint(xoffset - std::abs(xscale)), GLint(yoffset - std::abs(yscale)),
-                       GLsizei(width), GLsizei(height));
+        const GLint x = GLint(xoffset - std::abs(xscale)), y = GLint(yoffset - std::abs(yscale));
+        state.Viewport(edge(x), edge(y), edge(x + GLsizei(width)) - edge(x),
+                       edge(y + GLsizei(height)) - edge(y));
         flip_y = yscale < 0.0f ? -1.0f : 1.0f;
     }
     if (viewport) {
@@ -1111,7 +1137,10 @@ void Rasterizer::ApplyViewportScissor(GraphicsProgram& program) {
         gl::Uniform4f(program.transform, xoffset, yoffset, xscale, yscale);
     }
     state.Enable(GlState::Cap::ScissorTest, true);
-    state.Scissor(left, top, std::max(right - left, 0), std::max(bottom - top, 0));
+    state.Scissor(edge(left), edge(top), std::max(edge(right) - edge(left), 0),
+                  std::max(edge(bottom) - edge(top), 0));
+    if (program.odin_coord >= 0 && UniformChanged(program.sent_odin_coord, scaled ? 1.5f : 1.0f))
+        gl::Uniform1f(program.odin_coord, scaled ? 1.5f : 1.0f);
 }
 
 void Rasterizer::ApplyDepthStencil() {
@@ -1321,11 +1350,13 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
     const bool rect_list = gles && regs.primitive_type == AmdGpu::PrimitiveType::RectList;
     const bool rect_tables = RectListUsesTables(rect_list, is_indexed, IndexedRectTables());
 #ifdef __SWITCH__
-    const u64 t_shd = NxTick();
+    // Keep draw/present/compute totals. The release reporter never reads the seven sub-timers.
+    const bool detail = !OdinPerf::Active();
+    const u64 t_shd = detail ? NxTick() : 0;
 #endif
     GraphicsProgram* program = shaders.GetGraphics(regs, rect_tables);
 #ifdef __SWITCH__
-    g_nx_prof.shd.fetch_add(NxTick() - t_shd, std::memory_order_relaxed);
+    if (detail) g_nx_prof.shd.fetch_add(NxTick() - t_shd, std::memory_order_relaxed);
 #endif
     if (!program) {
         return;
@@ -1342,16 +1373,16 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
     }
     AttachedTargets targets{};
 #ifdef __SWITCH__
-    const u64 t_tgt = NxTick();
+    const u64 t_tgt = detail ? NxTick() : 0;
 #endif
     if (!BindTargets(*program, targets)) {
 #ifdef __SWITCH__
-        g_nx_prof.tgt.fetch_add(NxTick() - t_tgt, std::memory_order_relaxed);
+        if (detail) g_nx_prof.tgt.fetch_add(NxTick() - t_tgt, std::memory_order_relaxed);
 #endif
         return;
     }
 #ifdef __SWITCH__
-    g_nx_prof.tgt.fetch_add(NxTick() - t_tgt, std::memory_order_relaxed);
+    if (detail) g_nx_prof.tgt.fetch_add(NxTick() - t_tgt, std::memory_order_relaxed);
 #endif
     state.BindVertexArray(vertex_array);
     state.UseProgram(program->handle);
@@ -1368,7 +1399,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
         trace_bind_stage = 'V';
     }
 #ifdef __SWITCH__
-    const u64 t_stg = NxTick();
+    const u64 t_stg = detail ? NxTick() : 0;
 #endif
     BindStage(vs_info, program->vs, program->vertex->glsl);
     if (program->fragment) {
@@ -1378,19 +1409,19 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
         BindStage(*program->fragment->info, program->fs, program->fragment->glsl);
     }
 #ifdef __SWITCH__
-    g_nx_prof.stg.fetch_add(NxTick() - t_stg, std::memory_order_relaxed);
+    if (detail) g_nx_prof.stg.fetch_add(NxTick() - t_stg, std::memory_order_relaxed);
 #endif
     // Elements on OpenGL ES have no base vertex here, and gl_VertexID would not include it anyway.
     const u32 moved_vertices = gles && (is_indexed || quad_list || rect_list) ? vertex_offset : 0;
     GLsizei rect_strips = 0;
 #ifdef __SWITCH__
-    const u64 t_vtx = NxTick();
+    const u64 t_vtx = detail ? NxTick() : 0;
 #endif
     const bool prepared =
         rect_tables ? PrepareIndexedRectangles(*program, index_offset, vertex_offset, instance_offset, rect_strips)
                     : BindVertexInputs(*program, instance_offset, moved_vertices, rect_list);
 #ifdef __SWITCH__
-    g_nx_prof.vtx.fetch_add(NxTick() - t_vtx, std::memory_order_relaxed);
+    if (detail) g_nx_prof.vtx.fetch_add(NxTick() - t_vtx, std::memory_order_relaxed);
 #endif
     if (!prepared) {
         static bool logged_drop = false;
@@ -1457,12 +1488,12 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
         return;
     }
 #ifdef __SWITCH__
-    const u64 t_cmt = NxTick();
+    const u64 t_cmt = detail ? NxTick() : 0;
 #endif
     CommitStreams();
 #ifdef __SWITCH__
-    g_nx_prof.cmt.fetch_add(NxTick() - t_cmt, std::memory_order_relaxed);
-    const u64 t_st = NxTick();
+    if (detail) g_nx_prof.cmt.fetch_add(NxTick() - t_cmt, std::memory_order_relaxed);
+    const u64 t_st = detail ? NxTick() : 0;
 #endif
 
     if (program->vertex_id_base >= 0 &&
@@ -1477,7 +1508,15 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
         gl::Uniform1ui(program->base_instance, instance_offset);
     }
     ClearTargets(targets);
-    ApplyViewportScissor(*program);
+    bool scaled = false;
+    if (OdinResolution::enabled) {
+        const Image* primary = targets.depth;
+        for (const Image* color : targets.color) {
+            if (color) { primary = color; break; }
+        }
+        scaled = primary && primary->odin720;
+    }
+    ApplyViewportScissor(*program, scaled);
     ApplyDepthStencil();
     ApplyRasterState();
     ApplyBlend(*program, targets);
@@ -1488,12 +1527,12 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
         state.PrimitiveRestartIndex(index16 ? 0xFFFFu : 0xFFFFFFFFu);
     }
 #ifdef __SWITCH__
-    g_nx_prof.st.fetch_add(NxTick() - t_st, std::memory_order_relaxed);
+    if (detail) g_nx_prof.st.fetch_add(NxTick() - t_st, std::memory_order_relaxed);
 #endif
 
     const GLsizei instances = GLsizei(regs.num_instances.NumInstances());
 #ifdef __SWITCH__
-    const u64 gl_t0 = NxTick();
+    const u64 gl_t0 = detail ? NxTick() : 0;
 #endif
     if (rect_tables) {
         gl::DrawArraysInstanced(mode, 0, RectStripVertices, rect_strips);
@@ -1517,7 +1556,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
         gl::DrawArraysInstanced(mode, GLint(vertex_offset), count, instances);
     }
 #ifdef __SWITCH__
-    g_nx_prof.gl_draw.fetch_add(NxTick() - gl_t0, std::memory_order_relaxed);
+    if (detail) g_nx_prof.gl_draw.fetch_add(NxTick() - gl_t0, std::memory_order_relaxed);
 #endif
     if (++draws_reaching_gl == 1) {
 #ifdef __SWITCH__
@@ -1721,6 +1760,30 @@ void Rasterizer::DispatchDirect() {
                      static_cast<unsigned long long>(info->pgm_hash), known ? 1 : 0);
     }
     if (!known) {
+#ifdef __SWITCH__
+        static u32 described = 0;
+        if (OdinPerf::Odin() && described < 4) {
+            ++described;
+            nx_platform_trace("OdinCompute: %#llx dims=%ux%ux%u threads=%ux%ux%u buffers=%zu images=%zu\n",
+                              (unsigned long long)info->pgm_hash, cs.dim_x, cs.dim_y, cs.dim_z,
+                              cs.num_thread_x.full, cs.num_thread_y.full, cs.num_thread_z.full,
+                              info->buffers.size(), info->images.size());
+            for (const auto& desc : info->buffers) {
+                if (desc.IsSpecial()) continue;
+                const auto sharp = desc.GetSharp(*info);
+                nx_platform_trace("OdinCompute:   buffer %#llx size=%u stride=%u written=%d fmt=%u meta=%d\n",
+                                  (unsigned long long)sharp.base_address, u32(sharp.GetSize()), u32(sharp.GetStride()),
+                                  desc.is_written ? 1 : 0, u32(sharp.GetDataFmt()),
+                                  texture_cache.IsMeta(sharp.base_address) ? 1 : 0);
+            }
+            for (const auto& desc : info->images) {
+                const auto image = desc.GetSharp(*info);
+                nx_platform_trace("OdinCompute:   image %#llx %ux%u written=%d\n",
+                                  (unsigned long long)image.Address(), u32(image.width + 1), u32(image.height + 1),
+                                  desc.is_written ? 1 : 0);
+            }
+        }
+#endif
         Report(fmt::format("compute shader {:#x} was skipped: OpenGL 3.3 has no compute stage",
                            info->pgm_hash));
     }
@@ -1822,10 +1885,49 @@ void Rasterizer::ForgetStreamCopies() {
     }
 }
 
+#ifdef __SWITCH__
+// Odin Sphere boot notice: the draws of two notice-screen frames go into the run log (OdinTrace lines),
+// to find what draws the stray lines there.
+static void OdinCopyToLog(const char* path, size_t limit) {
+    std::FILE* f = std::fopen(path, "r");
+    if (!f) return;
+    char line[900];
+    size_t total = 0;
+    while (std::fgets(line, sizeof line, f) && total < limit) {
+        total += std::strlen(line);
+        nx_platform_trace("OdinTrace: %s", line);
+    }
+    std::fclose(f);
+    std::remove(path);
+}
+#endif
+
 void Rasterizer::OnFlip() {
     if (trace_file) {
         std::fprintf(trace_file, "=== OnFlip (draws_traced=%u) ===\n", trace_draw_idx);
     }
+#ifdef __SWITCH__
+    if (OdinPerf::Odin()) {
+        static u32 flips = 0;
+        static bool tracing = false;
+        ++flips;
+        static const std::string base = [] {
+            const char* root = nx_platform_root();
+            return std::string(root ? root : "sdmc:/switch/ps4nx") + "/cache/odin_trace";
+        }();
+        if (tracing) {
+            EndDrawTrace((base + "_glsl.txt").c_str());
+            tracing = false;
+            OdinCopyToLog((base + ".txt").c_str(), 96 * 1024);
+            OdinCopyToLog((base + "_glsl.txt").c_str(), 160 * 1024);
+        }
+        if (flips == 90 || flips == 300) {
+            BeginDrawTrace((base + ".txt").c_str(), flips);
+            tracing = trace_file != nullptr;
+            nx_platform_trace("OdinTrace: tracing flip %u (%s)\n", flips, tracing ? "on" : "could not open");
+        }
+    }
+#endif
     watch->AdvanceFrame();
     texture_cache.NextFrame();
     ForgetStreamCopies();

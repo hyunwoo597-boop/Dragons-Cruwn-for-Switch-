@@ -45,6 +45,7 @@ struct Image {
     GLuint handle{};
     GLenum target{};
     const TextureFormat* format{};
+    bool odin720{};
     bool is_srgb{};
     bool gpu_written{};
     bool watched{};
@@ -115,7 +116,7 @@ private:
     Image* Resolved(u64 key);
     void Remember(u64 key, Image* image);
     Image* Find(const VideoCore::ImageInfo& info, GLenum target, bool is_target);
-    Image* Create(const VideoCore::ImageInfo& info, GLenum target);
+    Image* Create(const VideoCore::ImageInfo& info, GLenum target, bool is_target);
     bool Allocate(Image& image);
     void Refresh(Image& image);
     void MarkTarget(Image& image);

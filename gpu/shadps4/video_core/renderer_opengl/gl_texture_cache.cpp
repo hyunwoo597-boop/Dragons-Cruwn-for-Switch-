@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #ifdef __SWITCH__
+#include "video_core/renderer_opengl/odin_resolution.h"
+#include "video_core/renderer_opengl/odin_perf.h"
 #include "../../../../launcher/game_texture.h"
 #include "../../../../src/texhalf_codec.h"
 #endif
@@ -83,6 +85,8 @@ u64 SampledHash(const u8* data, u64 size) {
     const u64 span = size - Window;
     std::memcpy(gathered, data, Window);
     std::memcpy(gathered + Window, data + span, Window);
+    if (OdinPerf::Active() && OdinPerf::Gather(gathered,data,size))
+        return XXH3_64bits_withSeed(gathered, sizeof(gathered), size);
     for (u64 i = 1; i < Windows; ++i) {
         // Even spacing plus a fixed jitter, so the windows do not all land on the same column of a tiled image.
         const u64 jitter = ((i * 0x9E3779B97F4A7C15ull) >> 40) % (span / Windows + 1);
@@ -270,8 +274,8 @@ bool TextureCache::Allocate(Image& image) {
     auto alloc_levels = [&] {
         state.BindForEdit(image.target, image.handle);
         for (u32 level = 0; level < levels; ++level) {
-            const GLsizei width = GLsizei(std::max(info.size.width >> (level + shrink), 1u));
-            const GLsizei height = GLsizei(std::max(info.size.height >> (level + shrink), 1u));
+            const GLsizei width = image.odin720 ? 1280 : GLsizei(std::max(info.size.width >> (level + shrink), 1u));
+            const GLsizei height = image.odin720 ? 720 : GLsizei(std::max(info.size.height >> (level + shrink), 1u));
             const GLsizei depth = image.target == GL_TEXTURE_3D
                                       ? GLsizei(std::max(info.size.depth >> level, 1u))
                                       : GLsizei(layers);
@@ -366,7 +370,7 @@ bool TextureCache::Allocate(Image& image) {
 #endif
 }
 
-Image* TextureCache::Create(const VideoCore::ImageInfo& info, GLenum target) {
+Image* TextureCache::Create(const VideoCore::ImageInfo& info, GLenum target, bool is_target) {
     const auto* format = FindTextureFormat(info.pixel_format, gles);
     // ANGLE's Direct3D backends refuse a block compressed base level that is not whole blocks.
     const bool unusable = gles && format &&
@@ -385,6 +389,16 @@ Image* TextureCache::Create(const VideoCore::ImageInfo& info, GLenum target) {
     image->info = info;
     image->target = target;
     image->format = format;
+    image->odin720 = OdinResolution::enabled && is_target && target == GL_TEXTURE_2D &&
+        OdinResolution::FullSize(info.size.width, info.size.height) && !format->compressed &&
+        info.resources.levels <= 1 && info.resources.layers <= 1;
+#ifdef __SWITCH__
+    if (image->odin720) {
+        static unsigned reports = 0;
+        if (reports++ < 12) nx_platform_trace("Odin: %s target %ux%u -> 1280x720\n",
+            info.props.is_depth ? "depth" : "color", info.size.width, info.size.height);
+    }
+#endif
     image->is_srgb = IsSrgbFormat(info.pixel_format);
     Allocate(*image);
     image->last_used_frame = frame;
@@ -421,6 +435,11 @@ Image* TextureCache::Find(const VideoCore::ImageInfo& info, GLenum target, bool 
         Image* exact = nullptr;
         for (auto& candidate : it->second) {
             const auto& known = candidate->info;
+            // A texture view may have been sampled before its first use as a target.
+            if (OdinResolution::enabled && is_target && !candidate->odin720 &&
+                OdinResolution::FullSize(info.size.width, info.size.height) &&
+                info.resources.levels <= 1 && info.resources.layers <= 1 && !candidate->format->compressed)
+                continue;
             if (known.size.width != info.size.width || candidate->target != target ||
                 (is_target && known.props.is_depth != info.props.is_depth)) {
                 continue;
@@ -461,7 +480,7 @@ Image* TextureCache::Find(const VideoCore::ImageInfo& info, GLenum target, bool 
             return exact;
         }
     }
-    return Create(info, target);
+    return Create(info, target, is_target);
 }
 
 void TextureCache::NoteHostWrite(VAddr address, u64 size) {
@@ -515,6 +534,12 @@ void TextureCache::Refresh(Image& image) {
     }
 #endif
     const auto& info = image.info;
+    // Depth storage is created above and never uploaded from guest memory.
+    // Skip the mapping lookup and write-watch setup for these attachments.
+    if (OdinPerf::Active() && info.props.is_depth) {
+        image.checked_frame = frame;
+        return;
+    }
     VAddr source = info.guest_address;
     u64 length = info.guest_size;
     bool recheck = false;
@@ -605,7 +630,7 @@ void TextureCache::Refresh(Image& image) {
         host_written = host_written && !image.gpu_written;
     }
 #ifdef __SWITCH__
-    const u64 t0 = NxTick();
+    const u64 t0 = OdinPerf::Active() ? 0 : NxTick();
     // A texture once caught changing where the four sampled windows do not look is hashed whole every time.
     constexpr u64 VolatileLimit = 32ull << 20;
     // Glyphs reach the game's glyph texture in the frames after sceFont draws them: only then is a volatile texture
@@ -678,7 +703,7 @@ void TextureCache::Refresh(Image& image) {
             image.full_checked_frame = frame ? frame : 1;
         }
     }
-    g_nx_prof.refresh.fetch_add(NxTick() - t0, std::memory_order_relaxed);
+    if (t0) g_nx_prof.refresh.fetch_add(NxTick() - t0, std::memory_order_relaxed);
     if (HashedWhole(info.num_bits, size) && size > 32 * 1024 && hash != image.content_hash && image.content_hash) {
         static u32 logged = 0;
         if (logged < 24) {
@@ -893,6 +918,28 @@ void TextureCache::UploadLevel(Image& image, u32 level, const u8* data, u32 pitc
                           format->format, format->type, data);
         break;
     case GL_TEXTURE_2D: {
+        if (image.odin720) {
+            if (pitch < 1920 || rows < 1080 || !element_bytes) break;
+            // Keep guest tiling, pitch and hashes intact. Reduce only the final linear upload.
+            gl::PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+            gl::PixelStorei(GL_UNPACK_IMAGE_HEIGHT, 0);
+            // Reuse the upload scratch. Uncompressed input lives in guest, scratch or converted.
+            const bool fast = OdinPerf::Active();
+            const u32 batch = fast ? std::min(144u, 768u/element_bytes) : 24u;
+            tight.resize(size_t(1280) * batch * element_bytes);
+            for (u32 y = 0; y < 720; y += batch) {
+                const u32 lines = std::min(batch,720u-y);
+                for (u32 j = 0; j < lines; ++j) {
+                    const u8* src = data + size_t(OdinResolution::SourcePixel(y+j)) * pitch * element_bytes;
+                    u8* dst = tight.data() + size_t(j)*1280*element_bytes;
+                    if (fast) OdinPerf::Reduce(dst,src,element_bytes);
+                    else for (u32 x=0; x<1280; ++x)
+                        std::memcpy(dst+x*element_bytes,src+OdinResolution::SourcePixel(x)*element_bytes,element_bytes);
+                }
+                gl::TexSubImage2D(GL_TEXTURE_2D, 0, 0, GLint(y), 1280, GLsizei(lines), format->format, format->type, tight.data());
+            }
+            break;
+        }
         const size_t row_bytes = size_t(pitch) * element_bytes;
         const u32 band_rows = std::max<u32>(u32(UploadBand / std::max<size_t>(row_bytes, 1)), 1u);
         for (u32 row = 0; row < u32(height); row += band_rows) {
@@ -1202,6 +1249,27 @@ extern "C" int dcp_graphics_recovery_status() {
 void TextureCache::NextFrame() {
     ++frame;
 #ifdef __SWITCH__
+    if (OdinPerf::Active()) {
+        // Frame submission intervals, including stalls. No sorting on the render thread.
+        static u64 prior = 0, worst = 0;
+        static unsigned intervals = 0, over33 = 0, over50 = 0, over100 = 0;
+        const u64 now = NxTick();
+        if (prior && now >= prior) {
+            const u64 gap = now - prior;
+            ++intervals;
+            over33 += gap > 640000;
+            over50 += gap > 960000;
+            over100 += gap > 1920000;
+            worst = std::max(worst, gap);
+        }
+        prior = now;
+        if (frame % 600 == 0) {
+            nx_platform_trace("OdinPacing: frame=%llu n=%u over33.33=%u over50=%u over100=%u worst=%.2fms\n",
+                (unsigned long long)frame,intervals,over33,over50,over100,double(worst)/19200.0);
+            intervals = over33 = over50 = over100 = 0;
+            worst = 0;
+        }
+    }
     int requested = 1;
     if (manual_graphics_recovery.compare_exchange_strong(requested, 2, std::memory_order_acq_rel)) {
         uint64_t free_before = 0, largest_before = 0, used_before = 0;
@@ -1335,6 +1403,12 @@ void TextureCache::NextFrame() {
         last_wall = wall;
         // Which threads used the CPU over these frames (busiest ten, % of one core): the game's own threads that
         // set the pace show near 100%.
+        if (OdinPerf::Active()) {
+            const unsigned q = OdinPerf::shader_queries, h = OdinPerf::shader_hits;
+            nx_platform_trace("OdinCache: frame=%llu queries=%u hits=%u slow=%u\n",
+                              (unsigned long long)frame, q, h, q-h);
+            OdinPerf::shader_queries = OdinPerf::shader_hits = 0;
+        }
         nx_platform_cpu_report();
     }
 #endif

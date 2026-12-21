@@ -193,7 +193,7 @@ private:
     void BeginStreams();
     void CommitStreams();
     void ForgetStreamCopies();
-    void ApplyViewportScissor(GraphicsProgram& program);
+    void ApplyViewportScissor(GraphicsProgram& program, bool scaled);
     void ApplyDepthStencil();
     void ApplyRasterState();
     void ApplyBlend(const GraphicsProgram& program, const AttachedTargets& targets);

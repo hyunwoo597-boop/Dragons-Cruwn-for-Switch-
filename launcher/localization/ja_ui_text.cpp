@@ -375,6 +375,10 @@ OpenGL backend	OpenGL方式
 GLES 3.2 uses the lighter client/ES shader path for faster frames.	GLES 3.2はより軽いシェーダー経路を使うので速くなります。
 Audio output	サウンド出力
 Disables Switch audio output for headless or silent testing.	オフにすると音を出しません (テスト用)。
+Distribute	分散
+Distribute rendering work across three cores after restart.	再起動後に描画処理を3コアに分散します。
+Frame limit	フレーム制限
+50 FPS keeps the frame rate steady.	50に固定すると動きが安定します。
 Thread scheduler	スレッド配置
 Controls how emulated threads share Switch cores 0-2 and priorities.	ゲームのスレッドがSwitchのコア0〜2をどう分けて使うかです。
 GPU thread	GPUスレッド

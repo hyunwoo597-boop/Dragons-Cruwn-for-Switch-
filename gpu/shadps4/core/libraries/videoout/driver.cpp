@@ -17,6 +17,9 @@
 #include <sys/resource.h>
 #endif
 #include "common/assert.h"
+#ifdef __SWITCH__
+#include "nx/nx_platform.h"
+#endif
 #include "dcp_frame_pacing.h"
 #include "dcp_latency_trace.h"
 #include "dcp_present.h"
@@ -788,6 +791,10 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         return {};
     };
 
+#ifdef __SWITCH__
+    DcpFramePacing::FrameLimiter odin_cap{0, std::chrono::steady_clock::now()};
+    int odin_cap_fps = 0;
+#endif
     while (!token.stop_requested()) {
         timer.Start();
         DcpStartupWatch::Mark(DcpStartupWatch::Vblank);
@@ -805,9 +812,38 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
             continue;
         }
 
+        // Odin Sphere frame cap (nx_odin_fps_cap, 50 by default): a flip is taken only on its own slot, waited
+        // for inside this tick so frames stay evenly spaced; a tick with no slot keeps the last frame.
+        bool cap_holds = false;
+        bool cap_used = false;
+#ifdef __SWITCH__
+        if (const int cap = nx_odin_fps_cap; cap > 0 && cap < 60) {
+            if (odin_cap_fps != cap) {
+                odin_cap = DcpFramePacing::FrameLimiter{static_cast<unsigned>(cap), tick_start};
+                odin_cap_fps = cap;
+            }
+            bool pending;
+            {
+                std::scoped_lock lk{mutex};
+                pending = !requests.empty();
+            }
+            if (pending) {
+                const auto slot = odin_cap.NextSlot();
+                if (slot >= tick_deadline) {
+                    cap_holds = true;
+                } else {
+                    if (std::chrono::steady_clock::now() < slot) {
+                        WaitUntilSlot(slot);
+                    }
+                    cap_used = true;
+                }
+            }
+        }
+#endif
+
         // Check if it's time to take a request.
         auto& vblank_status = main_port.vblank_status;
-        if (vblank_status.count % (main_port.flip_rate + 1) == 0 && !FlipWaitsForPresenter()) {
+        if (!cap_holds && vblank_status.count % (main_port.flip_rate + 1) == 0 && !FlipWaitsForPresenter()) {
             const auto request = receive_request();
             if (!request) {
                 // The save list, the cheat menu and the text entry stay live while the game draws nothing.
@@ -826,6 +862,11 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                 }
             } else {
                 limiter.Release(tick_start);
+#ifdef __SWITCH__
+                if (cap_used) {
+                    odin_cap.Release(std::chrono::steady_clock::now());
+                }
+#endif
                 Flip(request);
                 FRAME_END;
             }

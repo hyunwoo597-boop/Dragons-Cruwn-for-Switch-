@@ -273,6 +273,27 @@ int nx_platform_save_ini(const char *key, const char *value) {
  * on cores 0-2. Always logs where the thread runs. */
 static void nx_cpu_register(const char *name);
 
+/* Only the installed Odin Asia title has this worker pool. Latch the policy
+ * once so saving a menu choice cannot split a running pool across policies. */
+int nx_odin_fast;
+volatile int nx_odin_fps_cap;
+static int odin_pool, odin_balance;
+static void odin_init_workers(const char *root, const char *sched, const char *choice) {
+    odin_pool = root && !strcmp(root, "sdmc:/switch/ps4nx/CUSA03873");
+    odin_balance = odin_pool && (!sched || !*sched || !strcmp(sched, "split")) &&
+                   (!choice || !*choice || !strcmp(choice, "balanced"));
+}
+
+static int odin_worker(const char *name) {
+    static const char prefix[] = "RenderDLThreadLocal[";
+    if (!odin_pool || !name || strncmp(name, prefix, sizeof(prefix)-1)) return -1;
+    const char *p = name + sizeof(prefix)-1;
+    if (*p < '0' || *p > '9') return -1;
+    int id = *p++ - '0';
+    if (id == 1 && (*p == '0' || *p == '1')) id = 10 + (*p++ - '0');
+    return p[0] == ']' && !p[1] ? id : -1;
+}
+
 void nx_platform_thread_setup(const char *name, int ps4_prio) {
 #ifdef __SWITCH__
     static int next_index;
@@ -287,8 +308,23 @@ void nx_platform_thread_setup(const char *name, int ps4_prio) {
          * CRI file/audio) on core 1 and spilling to core 0, so the GPU thread keeps core 2 to itself. Before, the
          * twelve render list threads shared the GPU thread's core and waited behind it. */
         const int is_main = name && !strcmp(name, "main");
-        rc_mask = is_main ? svcSetThreadCoreMask(CUR_THREAD_HANDLE, 0, 0x1) : svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 0x3);
-        rc_prio = svcSetThreadPriority(CUR_THREAD_HANDLE, 59);
+        const int worker = odin_worker(name);
+        if (odin_balance && worker >= 0) {
+            // The GPU host retains priority 48 on core 2. Only the list builders
+            // may use its idle cycles at 59. Do not pin any worker to one core.
+            const int ideal = worker % 3;
+            rc_prio = svcSetThreadPriority(CUR_THREAD_HANDLE, 59);
+            Result attempt = rc_prio ? rc_prio : svcSetThreadCoreMask(CUR_THREAD_HANDLE, ideal, 0x7);
+            if (attempt) {
+                rc_mask = svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 0x3);
+                nx_platform_trace("OdinWorker: id=%d fallback=split failed_rc=0x%x\n", worker, (unsigned)attempt);
+            } else {
+                mode = "odin-balanced";
+            }
+        } else {
+            rc_mask = is_main ? svcSetThreadCoreMask(CUR_THREAD_HANDLE, 0, 0x1) : svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 0x3);
+            rc_prio = svcSetThreadPriority(CUR_THREAD_HANDLE, 59);
+        }
         svcSleepThread(-1);
     } else if (mode && (!strcmp(mode, "spread") || !strcmp(mode, "mapped"))) {
         int index = __atomic_fetch_add(&next_index, 1, __ATOMIC_RELAXED);
@@ -301,9 +337,19 @@ void nx_platform_thread_setup(const char *name, int ps4_prio) {
         rc_prio = svcSetThreadPriority(CUR_THREAD_HANDLE, prio);
         svcSleepThread(-1); /* yield with core migration so the new ideal core takes effect */
     }
+    if (odin_worker(name) >= 0) {
+        s32 ideal = -1;
+        u64 mask = 0;
+        Result rc = svcGetThreadCoreMask(&ideal, &mask, CUR_THREAD_HANDLE);
+        nx_platform_trace("OdinWorker: %s ideal=%d mask=0x%llx read_rc=0x%x\n",
+                          name, (int)ideal, (unsigned long long)mask, (unsigned)rc);
+    }
     s32 prio1 = -1;
     svcGetThreadPriority(&prio1, CUR_THREAD_HANDLE);
-    nx_platform_trace("Sched: '%s' ps4=%d core %d->%d prio %d->%d mode=%s rc=0x%x/0x%x\n", name ? name : "?",
+    static unsigned unnamed;
+    if (!nx_odin_fast || !name || strcmp(name, "guest") || rc_mask || rc_prio ||
+        __atomic_fetch_add(&unnamed, 1, __ATOMIC_RELAXED) < 4)
+        nx_platform_trace("Sched: '%s' ps4=%d core %d->%d prio %d->%d mode=%s rc=0x%x/0x%x\n", name ? name : "?",
                       ps4_prio, core0, (int)svcGetCurrentProcessorNumber(), (int)prio0, (int)prio1,
                       mode ? mode : "off", (unsigned)rc_mask, (unsigned)rc_prio);
     extern void nx_hle_thread_begin(const char *name);
@@ -321,6 +367,8 @@ typedef struct {
     char name[28];
     Handle handle;
     u64 last_ticks;
+    u64 odin_ticks[3];
+    int odin_valid, total_valid, is_worker;
     int alive;
 } NxCpuSlot;
 static NxCpuSlot g_cpu_slots[NX_CPU_SLOTS];
@@ -332,6 +380,14 @@ static int nx_thread_ticks(Handle handle, u64 *ticks) {
     return R_SUCCEEDED(svcGetInfo(ticks, InfoType_ThreadTickCountDeprecated, handle, TickCountInfo_Total));
 }
 
+static int odin_core_ticks(Handle handle, u64 *out) {
+    for (int c = 0; c < 3; ++c) {
+        if (R_SUCCEEDED(svcGetInfo(&out[c], InfoType_ThreadTickCount, handle, c))) continue;
+        if (!R_SUCCEEDED(svcGetInfo(&out[c], InfoType_ThreadTickCountDeprecated, handle, c))) return 0;
+    }
+    return 1;
+}
+
 static void nx_cpu_register(const char *name) {
     mutexLock(&g_cpu_lock);
     for (int i = 0; i < NX_CPU_SLOTS; ++i) {
@@ -340,7 +396,9 @@ static void nx_cpu_register(const char *name) {
         snprintf(s->name, sizeof s->name, "%s", name ? name : "?");
         s->handle = threadGetCurHandle();
         s->last_ticks = 0;
-        nx_thread_ticks(s->handle, &s->last_ticks);
+        s->total_valid = nx_thread_ticks(s->handle, &s->last_ticks);
+        s->is_worker = odin_worker(name) >= 0;
+        s->odin_valid = s->is_worker && odin_core_ticks(s->handle, s->odin_ticks);
         s->alive = 1;
         t_cpu_slot = i;
         break;
@@ -367,19 +425,57 @@ int nx_platform_cpu_report_str(char *buf, size_t size) {
     typedef struct { const char *name; u64 ticks; } Use;
     Use use[NX_CPU_SLOTS];
     int n = 0;
-    u64 total = 0;
+    u64 total = 0, core_used[3] = {0};
+    int counted = 0, workers = 0, valid_totals = 0;
+    u64 pool_ticks = 0;
+    // Some kernels accept per-core queries but return zeros while total ticks advance.
+    // Back off those queries for ten reporting intervals, then collect a fresh baseline.
+    static unsigned core_backoff;
+    const int measure_cores = core_backoff == 0;
+    if (core_backoff) --core_backoff;
     mutexLock(&g_cpu_lock);
     for (int i = 0; i < NX_CPU_SLOTS; ++i) {
         NxCpuSlot *s = &g_cpu_slots[i];
         u64 ticks;
-        if (!s->alive || !nx_thread_ticks(s->handle, &ticks)) continue;
-        const u64 d = ticks - s->last_ticks;
+        if (!s->alive) continue;
+        if (s->is_worker) {
+            u64 cur[3];
+            ++workers;
+            int ok = measure_cores && odin_core_ticks(s->handle, cur);
+            if (ok && s->odin_valid && cur[0] >= s->odin_ticks[0] &&
+                cur[1] >= s->odin_ticks[1] && cur[2] >= s->odin_ticks[2]) {
+                for (int c = 0; c < 3; ++c) core_used[c] += cur[c] - s->odin_ticks[c];
+                ++counted;
+            }
+            if (ok) memcpy(s->odin_ticks, cur, sizeof cur);
+            s->odin_valid = ok;
+        }
+        if (!nx_thread_ticks(s->handle, &ticks)) { s->total_valid=0; continue; }
+        const int valid = s->total_valid && ticks >= s->last_ticks;
+        const u64 d = valid ? ticks - s->last_ticks : 0;
         s->last_ticks = ticks;
+        s->total_valid = 1;
+        if (s->is_worker && valid) { pool_ticks += d; ++valid_totals; }
         total += d;
         if (d) use[n++] = (Use){s->name, d};
     }
     mutexUnlock(&g_cpu_lock);
     if (!wall) return 0;
+    if (workers) {
+        const u64 sum = core_used[0] + core_used[1] + core_used[2];
+        const u64 delta = sum > pool_ticks ? sum-pool_ticks : pool_ticks-sum;
+        const double pct = 100.0 * pool_ticks / wall;
+        if (valid_totals != workers) {
+            nx_platform_trace("OdinPool: total=unavailable samples=%d/%d\n",valid_totals,workers);
+        } else if (counted != workers || (pool_ticks && !sum) || delta > pool_ticks/20 + wall/10000) {
+            if (counted == workers && pool_ticks && !sum) core_backoff = 10;
+            nx_platform_trace("OdinPool: total=%.2f%% samples=%d/%d per_core=unavailable\n",
+                              pct,valid_totals,workers);
+        } else {
+            nx_platform_trace("OdinPool: samples=%d/%d core0=%.1f%% core1=%.1f%% core2=%.1f%% total=%.2f%% (workers only)\n",
+                counted, workers, 100.0 * core_used[0] / wall, 100.0 * core_used[1] / wall, 100.0 * core_used[2] / wall,pct);
+        }
+    }
     /* Busiest first; the rest only count toward the total. */
     int len = snprintf(buf, size, "CPU: total %.0f%% of one core;", 100.0 * (double)total / (double)wall);
     for (int k = 0; k < 10 && k < n; ++k) {
@@ -560,7 +656,8 @@ void nx_platform_trace(const char *format, ...) {
         if (g_trace_async && !g_trace_stop && g_trace_len + n <= sizeof(g_trace_buf)) {
             memcpy(g_trace_buf + g_trace_len, entry, n);
             g_trace_len += n;
-            pthread_cond_signal(&g_trace_cv);
+            // A nonempty queue already has a pending wakeup or an active writer.
+            if (!nx_odin_fast || g_trace_len == n) pthread_cond_signal(&g_trace_cv);
         } else {
             flush_bringup_locked(entry, n);
         }
@@ -637,6 +734,16 @@ void nx_platform_init(void) {
         setenv("MESA_SHADER_CACHE_DIR", nx_path(d, sizeof d, "cache"), 0);
     }
     load_ini();
+    const char *perf = getenv("DCP_ODIN_PERF");
+    nx_odin_fast = !strcmp(nx_platform_root(), "sdmc:/switch/ps4nx/CUSA03873") &&
+                   (!perf || strcmp(perf, "0"));
+    odin_init_workers(nx_platform_root(), getenv("DCP_NX_SCHED"), getenv("DCP_ODIN_WORKERS"));
+    if (!strcmp(nx_platform_root(), "sdmc:/switch/ps4nx/CUSA03873")) {
+        const char *cap = getenv("DCP_ODIN_FPS");
+        nx_odin_fps_cap = cap && *cap ? atoi(cap) : 50; /* default: 50 fps */
+        if (nx_odin_fps_cap < 0 || nx_odin_fps_cap > 60) nx_odin_fps_cap = 0;
+        nx_platform_trace("Odin: frame cap %d fps\n", nx_odin_fps_cap);
+    }
     {
         const char *logging = getenv("DCP_LOG_RECORDING");
         /* Keep startup/crash diagnostics for the experimental Odin title, even
@@ -665,6 +772,8 @@ void nx_platform_init(void) {
                           (unsigned long long)(htot >> 20));
     }
     { extern void nx_freeze_register_host(const char *); nx_freeze_register_host("process main"); }
+    if (odin_pool) nx_platform_trace("Odin FIX05: performance=%d workers=%s\n", nx_odin_fast,
+                                    odin_balance ? "balanced" : "system");
     socketInitializeDefault();
     nx_platform_trace("Switch: nxlink fd=%d\n", g_nxlink_sock);
     appletLockExit();

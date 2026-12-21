@@ -4,7 +4,7 @@ name: PS4NX Odin compatibility build
 
 on:
   push:
-    branches: [ps4nx-odin-sphere-compat]
+    branches: [ps4nx-odin-sphere-compat, odin-fix03]
   workflow_dispatch:
 
 permissions:
@@ -146,7 +146,8 @@ jobs:
           files: out/*
           fail_on_unmatched_files: true
       - name: Publish Odin Sphere update channel (odin-update branch, read by the game's Check for updates)
-        if: steps.release.outcome == 'success'
+        # Test branches (odin-fix03 ...) never reach players' Check for updates.
+        if: steps.release.outcome == 'success' && github.ref_name == 'ps4nx-odin-sphere-compat'
         shell: bash
         run: |
           set -euo pipefail
