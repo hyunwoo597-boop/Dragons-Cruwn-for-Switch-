@@ -14,6 +14,7 @@
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/ir/program.h"
 #include "video_core/renderer_opengl/gl_shader_cache.h"
+#include "video_core/renderer_opengl/odin_perf.h"
 #include "video_core/renderer_opengl/gl_state.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 
@@ -491,7 +492,11 @@ GraphicsProgram* ShaderCache::GetGraphics(const AmdGpu::Regs& regs, bool rect_ta
 
     const u32* vs_code = vs_params.code.data();
     const u32* ps_code = ps_params.code.data();
-    const size_t fast_idx =
+    const bool odin = OdinPerf::Active();
+    if (odin) ++OdinPerf::shader_queries;
+    const size_t fast_idx = odin ?
+        (OdinPerf::ShaderKey(uintptr_t(vs_code), uintptr_t(ps_code), vs_params.hash,
+                             ps_params.hash, u64(expansion)) & (FastSlotCount-1)) :
         ((uintptr_t(vs_code) >> 4) ^
          ((ps_code ? uintptr_t(ps_code) >> 4 : 0) * 0x9E3779B97F4A7C15ULL) ^
          (u64(expansion) * 0xBF58476D1CE4E5B9ULL)) &
@@ -506,10 +511,12 @@ GraphicsProgram* ShaderCache::GetGraphics(const AmdGpu::Regs& regs, bool rect_ta
         if (vertex->spec.Matches(*vertex->info, vertex->spec.runtime_info, {}, false)) {
             auto* fragment = slot.program->fragment;
             if (!fragment) {
+                if (odin) ++OdinPerf::shader_hits;
                 return slot.program;
             }
             SyncStageUserData(*fragment->info, ps_params);
             if (fragment->spec.Matches(*fragment->info, fragment->spec.runtime_info, {}, false)) {
+                if (odin) ++OdinPerf::shader_hits;
                 return slot.program;
             }
         }

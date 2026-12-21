@@ -534,6 +534,12 @@ void TextureCache::Refresh(Image& image) {
     }
 #endif
     const auto& info = image.info;
+    // Depth storage is created above and never uploaded from guest memory.
+    // Skip the mapping lookup and write-watch setup for these attachments.
+    if (OdinPerf::Active() && info.props.is_depth) {
+        image.checked_frame = frame;
+        return;
+    }
     VAddr source = info.guest_address;
     u64 length = info.guest_size;
     bool recheck = false;
@@ -1243,6 +1249,27 @@ extern "C" int dcp_graphics_recovery_status() {
 void TextureCache::NextFrame() {
     ++frame;
 #ifdef __SWITCH__
+    if (OdinPerf::Active()) {
+        // Frame submission intervals, including stalls. No sorting on the render thread.
+        static u64 prior = 0, worst = 0;
+        static unsigned intervals = 0, over33 = 0, over50 = 0, over100 = 0;
+        const u64 now = NxTick();
+        if (prior && now >= prior) {
+            const u64 gap = now - prior;
+            ++intervals;
+            over33 += gap > 640000;
+            over50 += gap > 960000;
+            over100 += gap > 1920000;
+            worst = std::max(worst, gap);
+        }
+        prior = now;
+        if (frame % 600 == 0) {
+            nx_platform_trace("OdinPacing: frame=%llu n=%u over33.33=%u over50=%u over100=%u worst=%.2fms\n",
+                (unsigned long long)frame,intervals,over33,over50,over100,double(worst)/19200.0);
+            intervals = over33 = over50 = over100 = 0;
+            worst = 0;
+        }
+    }
     int requested = 1;
     if (manual_graphics_recovery.compare_exchange_strong(requested, 2, std::memory_order_acq_rel)) {
         uint64_t free_before = 0, largest_before = 0, used_before = 0;
@@ -1376,6 +1403,12 @@ void TextureCache::NextFrame() {
         last_wall = wall;
         // Which threads used the CPU over these frames (busiest ten, % of one core): the game's own threads that
         // set the pace show near 100%.
+        if (OdinPerf::Active()) {
+            const unsigned q = OdinPerf::shader_queries, h = OdinPerf::shader_hits;
+            nx_platform_trace("OdinCache: frame=%llu queries=%u hits=%u slow=%u\n",
+                              (unsigned long long)frame, q, h, q-h);
+            OdinPerf::shader_queries = OdinPerf::shader_hits = 0;
+        }
         nx_platform_cpu_report();
     }
 #endif

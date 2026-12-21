@@ -5,6 +5,9 @@
  * Paths containing ".." components are rejected rather than normalized. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#ifdef __SWITCH__
+#include "nx/nx_platform.h"
+#endif
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -461,6 +464,23 @@ static int64_t overlay_pread(const File *f,void *buffer,uint64_t size,int64_t of
     if (offset<0) return -EINVAL;
     if ((uint64_t)offset>=o->length) return 0;
     if (size>o->length-(uint64_t)offset) size=o->length-(uint64_t)offset;
+#ifdef __SWITCH__
+    // Later patches win. Only bypass storage if the LAST intersecting patch
+    // covers the entire request. A partial overlap still uses the original path.
+    if (nx_odin_fast && size) {
+        const uint64_t start=(uint64_t)offset, end=start+size;
+        for (size_t i=o->count;i;--i) {
+            const OverlayPatch *p=&o->patches[i-1];
+            if (!p->size || p->offset>=end || p->offset+p->size<=start) continue;
+            if (p->offset<=start && p->offset+p->size>=end) {
+                const unsigned char *data=__atomic_load_n(&p->data,__ATOMIC_ACQUIRE);
+                memcpy(buffer,data+(start-p->offset),size);
+                return (int64_t)size;
+            }
+            break;
+        }
+    }
+#endif
     uint64_t host_end=file_host_size(f), filled=0;
     while (filled<size && (uint64_t)offset+filled<host_end) {
         int64_t n=file_pread(f,(unsigned char *)buffer+filled,size-filled,offset+(int64_t)filled);

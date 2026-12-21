@@ -368,7 +368,7 @@ typedef struct {
     Handle handle;
     u64 last_ticks;
     u64 odin_ticks[3];
-    int odin_valid;
+    int odin_valid, total_valid, is_worker;
     int alive;
 } NxCpuSlot;
 static NxCpuSlot g_cpu_slots[NX_CPU_SLOTS];
@@ -396,8 +396,9 @@ static void nx_cpu_register(const char *name) {
         snprintf(s->name, sizeof s->name, "%s", name ? name : "?");
         s->handle = threadGetCurHandle();
         s->last_ticks = 0;
-        nx_thread_ticks(s->handle, &s->last_ticks);
-        s->odin_valid = odin_worker(name) >= 0 && odin_core_ticks(s->handle, s->odin_ticks);
+        s->total_valid = nx_thread_ticks(s->handle, &s->last_ticks);
+        s->is_worker = odin_worker(name) >= 0;
+        s->odin_valid = s->is_worker && odin_core_ticks(s->handle, s->odin_ticks);
         s->alive = 1;
         t_cpu_slot = i;
         break;
@@ -425,16 +426,22 @@ int nx_platform_cpu_report_str(char *buf, size_t size) {
     Use use[NX_CPU_SLOTS];
     int n = 0;
     u64 total = 0, core_used[3] = {0};
-    int counted = 0, workers = 0;
+    int counted = 0, workers = 0, valid_totals = 0;
+    u64 pool_ticks = 0;
+    // Some kernels accept per-core queries but return zeros while total ticks advance.
+    // Back off those queries for ten reporting intervals, then collect a fresh baseline.
+    static unsigned core_backoff;
+    const int measure_cores = core_backoff == 0;
+    if (core_backoff) --core_backoff;
     mutexLock(&g_cpu_lock);
     for (int i = 0; i < NX_CPU_SLOTS; ++i) {
         NxCpuSlot *s = &g_cpu_slots[i];
         u64 ticks;
         if (!s->alive) continue;
-        if (odin_worker(s->name) >= 0) {
+        if (s->is_worker) {
             u64 cur[3];
             ++workers;
-            int ok = odin_core_ticks(s->handle, cur);
+            int ok = measure_cores && odin_core_ticks(s->handle, cur);
             if (ok && s->odin_valid && cur[0] >= s->odin_ticks[0] &&
                 cur[1] >= s->odin_ticks[1] && cur[2] >= s->odin_ticks[2]) {
                 for (int c = 0; c < 3; ++c) core_used[c] += cur[c] - s->odin_ticks[c];
@@ -443,17 +450,31 @@ int nx_platform_cpu_report_str(char *buf, size_t size) {
             if (ok) memcpy(s->odin_ticks, cur, sizeof cur);
             s->odin_valid = ok;
         }
-        if (!nx_thread_ticks(s->handle, &ticks)) continue;
-        const u64 d = ticks - s->last_ticks;
+        if (!nx_thread_ticks(s->handle, &ticks)) { s->total_valid=0; continue; }
+        const int valid = s->total_valid && ticks >= s->last_ticks;
+        const u64 d = valid ? ticks - s->last_ticks : 0;
         s->last_ticks = ticks;
+        s->total_valid = 1;
+        if (s->is_worker && valid) { pool_ticks += d; ++valid_totals; }
         total += d;
         if (d) use[n++] = (Use){s->name, d};
     }
     mutexUnlock(&g_cpu_lock);
     if (!wall) return 0;
     if (workers) {
-        nx_platform_trace("OdinPool: samples=%d/%d core0=%.1f%% core1=%.1f%% core2=%.1f%% (workers only)\n",
-            counted, workers, 100.0 * core_used[0] / wall, 100.0 * core_used[1] / wall, 100.0 * core_used[2] / wall);
+        const u64 sum = core_used[0] + core_used[1] + core_used[2];
+        const u64 delta = sum > pool_ticks ? sum-pool_ticks : pool_ticks-sum;
+        const double pct = 100.0 * pool_ticks / wall;
+        if (valid_totals != workers) {
+            nx_platform_trace("OdinPool: total=unavailable samples=%d/%d\n",valid_totals,workers);
+        } else if (counted != workers || (pool_ticks && !sum) || delta > pool_ticks/20 + wall/10000) {
+            if (counted == workers && pool_ticks && !sum) core_backoff = 10;
+            nx_platform_trace("OdinPool: total=%.2f%% samples=%d/%d per_core=unavailable\n",
+                              pct,valid_totals,workers);
+        } else {
+            nx_platform_trace("OdinPool: samples=%d/%d core0=%.1f%% core1=%.1f%% core2=%.1f%% total=%.2f%% (workers only)\n",
+                counted, workers, 100.0 * core_used[0] / wall, 100.0 * core_used[1] / wall, 100.0 * core_used[2] / wall,pct);
+        }
     }
     /* Busiest first; the rest only count toward the total. */
     int len = snprintf(buf, size, "CPU: total %.0f%% of one core;", 100.0 * (double)total / (double)wall);
@@ -751,7 +772,7 @@ void nx_platform_init(void) {
                           (unsigned long long)(htot >> 20));
     }
     { extern void nx_freeze_register_host(const char *); nx_freeze_register_host("process main"); }
-    if (odin_pool) nx_platform_trace("Odin FIX04: performance=%d workers=%s\n", nx_odin_fast,
+    if (odin_pool) nx_platform_trace("Odin FIX05: performance=%d workers=%s\n", nx_odin_fast,
                                     odin_balance ? "balanced" : "system");
     socketInitializeDefault();
     nx_platform_trace("Switch: nxlink fd=%d\n", g_nxlink_sock);

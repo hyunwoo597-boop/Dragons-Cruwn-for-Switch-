@@ -701,7 +701,13 @@ void Rasterizer::BindStage(const Shader::Info& info, StageLocations& locations,
         }
     }
     if (locations.buffers >= 0) {
-        std::array<std::array<u32, 2>, Shader::NUM_BUFFERS> table{};
+        // Each linked program has a fixed list of buffer descriptors.
+        // Only initialize, compare and copy entries consumed by this stage.
+        std::array<std::array<u32, 2>, Shader::NUM_BUFFERS> table;
+        const size_t used = std::max<size_t>(info.buffers.size(), 1);
+        const bool fast_table = OdinPerf::Active();
+        if (!fast_table) table = {};
+        else if (info.buffers.empty()) table[0] = {};
         const auto& regs = liverpool->regs;
         for (u32 i = 0; i < info.buffers.size(); ++i) {
             const auto& desc = info.buffers[i];
@@ -753,12 +759,23 @@ void Rasterizer::BindStage(const Shader::Info& info, StageLocations& locations,
             }
             if (offset != StreamRing::NoOffset) {
                 table[i] = {offset / DwordAlignment, (size + 3) / DwordAlignment};
+            } else {
+                table[i] = {};
             }
         }
-        if (UniformChanged(locations.sent_buffers, table)) {
-            gl::Uniform2uiv(locations.buffers, GLsizei(std::max<size_t>(info.buffers.size(), 1)),
-                            table[0].data());
+        bool changed;
+        if (fast_table) {
+            auto& sent = locations.sent_buffers;
+            const size_t bytes = used * sizeof(table[0]);
+            changed = !sent || std::memcmp(sent->data(), table.data(), bytes) != 0;
+            if (changed) {
+                if (!sent) sent.emplace();
+                std::memcpy(sent->data(), table.data(), bytes);
+            }
+        } else {
+            changed = UniformChanged(locations.sent_buffers, table);
         }
+        if (changed) gl::Uniform2uiv(locations.buffers, GLsizei(used), table[0].data());
     }
     for (u32 i = 0; i < glsl.samplers.size(); ++i) {
         const u32 shift = BindTexture(info, glsl.samplers[i], locations.sampler_units[i]);

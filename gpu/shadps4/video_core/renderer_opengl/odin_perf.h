@@ -14,6 +14,19 @@ inline bool Active() {
 #endif
 }
 
+// Program addresses are 256-byte aligned. Mix page and shader identity
+// before indexing; the full descriptor and specialization are still checked.
+inline std::uint64_t ShaderKey(std::uintptr_t vs, std::uintptr_t ps, std::uint64_t vh,
+                               std::uint64_t ph, std::uint64_t expansion) {
+    auto k = ((vs >> 8) * 0x9e3779b97f4a7c15ULL) ^ ((ps >> 8) * 0xd6e8feb86659fd93ULL)
+             ^ vh ^ (ph * 0x94d049bb133111ebULL) ^ (expansion * 0xbf58476d1ce4e5b9ULL);
+    k ^= k >> 32;
+    k *= 0x9e3779b97f4a7c15ULL;
+    return k ^ (k >> 38);
+}
+// Only touched by the single GL submission thread.
+inline unsigned shader_queries{}, shader_hits{};
+
 // The original 1024 probes are retained exactly, including their jitter.
 // For power-of-two allocations the jitter modulus is a bit mask.
 inline bool Gather(unsigned char* out, const unsigned char* data, std::uint64_t size) {
