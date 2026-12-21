@@ -2,6 +2,7 @@
 
 #ifdef __SWITCH__
 #include "video_core/renderer_opengl/odin_resolution.h"
+#include "video_core/renderer_opengl/odin_perf.h"
 #include "../../../../launcher/game_texture.h"
 #include "../../../../src/texhalf_codec.h"
 #endif
@@ -84,6 +85,8 @@ u64 SampledHash(const u8* data, u64 size) {
     const u64 span = size - Window;
     std::memcpy(gathered, data, Window);
     std::memcpy(gathered + Window, data + span, Window);
+    if (OdinPerf::Active() && OdinPerf::Gather(gathered,data,size))
+        return XXH3_64bits_withSeed(gathered, sizeof(gathered), size);
     for (u64 i = 1; i < Windows; ++i) {
         // Even spacing plus a fixed jitter, so the windows do not all land on the same column of a tiled image.
         const u64 jitter = ((i * 0x9E3779B97F4A7C15ull) >> 40) % (span / Windows + 1);
@@ -621,7 +624,7 @@ void TextureCache::Refresh(Image& image) {
         host_written = host_written && !image.gpu_written;
     }
 #ifdef __SWITCH__
-    const u64 t0 = NxTick();
+    const u64 t0 = OdinPerf::Active() ? 0 : NxTick();
     // A texture once caught changing where the four sampled windows do not look is hashed whole every time.
     constexpr u64 VolatileLimit = 32ull << 20;
     // Glyphs reach the game's glyph texture in the frames after sceFont draws them: only then is a volatile texture
@@ -694,7 +697,7 @@ void TextureCache::Refresh(Image& image) {
             image.full_checked_frame = frame ? frame : 1;
         }
     }
-    g_nx_prof.refresh.fetch_add(NxTick() - t0, std::memory_order_relaxed);
+    if (t0) g_nx_prof.refresh.fetch_add(NxTick() - t0, std::memory_order_relaxed);
     if (HashedWhole(info.num_bits, size) && size > 32 * 1024 && hash != image.content_hash && image.content_hash) {
         static u32 logged = 0;
         if (logged < 24) {
@@ -914,15 +917,20 @@ void TextureCache::UploadLevel(Image& image, u32 level, const u8* data, u32 pitc
             // Keep guest tiling, pitch and hashes intact. Reduce only the final linear upload.
             gl::PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
             gl::PixelStorei(GL_UNPACK_IMAGE_HEIGHT, 0);
-            std::vector<u8> band(1280u * 24 * element_bytes);
-            for (u32 y = 0; y < 720; y += 24) {
-                for (u32 j = 0; j < 24; ++j) {
+            // Reuse the upload scratch. Uncompressed input lives in guest, scratch or converted.
+            const bool fast = OdinPerf::Active();
+            const u32 batch = fast ? std::min(144u, 768u/element_bytes) : 24u;
+            tight.resize(size_t(1280) * batch * element_bytes);
+            for (u32 y = 0; y < 720; y += batch) {
+                const u32 lines = std::min(batch,720u-y);
+                for (u32 j = 0; j < lines; ++j) {
                     const u8* src = data + size_t(OdinResolution::SourcePixel(y+j)) * pitch * element_bytes;
-                    for (u32 x = 0; x < 1280; ++x)
-                        std::memcpy(band.data() + (j*1280+x)*element_bytes,
-                                    src + OdinResolution::SourcePixel(x)*element_bytes, element_bytes);
+                    u8* dst = tight.data() + size_t(j)*1280*element_bytes;
+                    if (fast) OdinPerf::Reduce(dst,src,element_bytes);
+                    else for (u32 x=0; x<1280; ++x)
+                        std::memcpy(dst+x*element_bytes,src+OdinResolution::SourcePixel(x)*element_bytes,element_bytes);
                 }
-                gl::TexSubImage2D(GL_TEXTURE_2D, 0, 0, GLint(y), 1280, 24, format->format, format->type, band.data());
+                gl::TexSubImage2D(GL_TEXTURE_2D, 0, 0, GLint(y), 1280, GLsizei(lines), format->format, format->type, tight.data());
             }
             break;
         }

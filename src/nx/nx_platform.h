@@ -7,6 +7,8 @@ extern "C" {
 #endif
 
 void nx_platform_init(void);
+/* Immutable after startup. Only the Odin Switch runtime sets this. */
+extern int nx_odin_fast;
 void nx_platform_exit(void);
 /* PS4NX: writable root (sdmc:/switch/ps4nx/<TITLE> for an installed NSP), game folder (romfs:/game). */
 const char *nx_platform_root(void);

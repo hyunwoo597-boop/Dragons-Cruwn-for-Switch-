@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "video_core/renderer_opengl/odin_resolution.h"
+#include "video_core/renderer_opengl/odin_perf.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -780,11 +781,11 @@ void Presenter::Show(const Frame& frame, bool is_game_frame) {
     }
 
 #ifdef __SWITCH__
-    const u64 sw_t0 = NxTick();
+    const u64 sw_t0 = OdinPerf::Active() ? 0 : NxTick();
 #endif
     const bool swapped = SDL_GL_SwapWindow(window.GetSDLWindow());
 #ifdef __SWITCH__
-    g_nx_prof.swap.fetch_add(NxTick() - sw_t0, std::memory_order_relaxed);
+    if (sw_t0) g_nx_prof.swap.fetch_add(NxTick() - sw_t0, std::memory_order_relaxed);
 #endif
     if (gles) {
         CheckSwap(swapped);

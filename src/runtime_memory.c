@@ -1183,9 +1183,27 @@ int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t s
 typedef struct { uint64_t generation; uintptr_t start, end; int kind; } CachedRegion;
 static __thread CachedRegion region_cache[8];
 static __thread unsigned region_cache_next;
+#ifdef __SWITCH__
+static __thread unsigned odin_last_region;
+#endif
 static const CachedRegion *cached_region(uintptr_t address) {
     uint64_t generation=__atomic_load_n(&table_generation,__ATOMIC_ACQUIRE);
     if (generation & 1) return NULL;
+#ifdef __SWITCH__
+    if (nx_odin_fast) {
+        // Same generation and range checks as the normal cache. Try the previous hit first.
+        const unsigned prev = odin_last_region;
+        for (unsigned step=0;step<8;++step) {
+            unsigned i=(prev+step)&7;
+            const CachedRegion *c=&region_cache[i];
+            if (c->generation==generation && c->end && c->start<=address && address<c->end) {
+                if (step) odin_last_region=i;
+                return c;
+            }
+        }
+        return NULL;
+    }
+#endif
     for (unsigned i=0;i<8;++i) {
         const CachedRegion *c=&region_cache[i];
         if (c->generation==generation && c->end && c->start<=address && address<c->end) return c;
@@ -1203,9 +1221,10 @@ uint64_t runtime_memory_clamp(uintptr_t address, uint64_t size) {
     const CachedRegion *c=cached_region(address);
     if (c && c->kind!=KIND_RESERVED && size<=c->end-address) return size;
     read_lock();
-    { size_t i=vma_index(address); if (i<vma_count && vmas[i].start<=address) cache_region(i); }
+    size_t first=vma_index(address);
+    if (first<vma_count && vmas[first].start<=address) cache_region(first);
     uint64_t length=0;
-    for (size_t i=vma_index(address); i<vma_count && length<size; ++i) {
+    for (size_t i=first; i<vma_count && length<size; ++i) {
         if (vmas[i].start>address+length || vmas[i].kind==KIND_RESERVED) break;
         length=vmas[i].end-address;
     }

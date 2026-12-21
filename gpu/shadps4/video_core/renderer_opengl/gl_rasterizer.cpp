@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "video_core/renderer_opengl/odin_resolution.h"
+#include "video_core/renderer_opengl/odin_perf.h"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -1332,11 +1333,13 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
     const bool rect_list = gles && regs.primitive_type == AmdGpu::PrimitiveType::RectList;
     const bool rect_tables = RectListUsesTables(rect_list, is_indexed, IndexedRectTables());
 #ifdef __SWITCH__
-    const u64 t_shd = NxTick();
+    // Keep draw/present/compute totals. The release reporter never reads the seven sub-timers.
+    const bool detail = !OdinPerf::Active();
+    const u64 t_shd = detail ? NxTick() : 0;
 #endif
     GraphicsProgram* program = shaders.GetGraphics(regs, rect_tables);
 #ifdef __SWITCH__
-    g_nx_prof.shd.fetch_add(NxTick() - t_shd, std::memory_order_relaxed);
+    if (detail) g_nx_prof.shd.fetch_add(NxTick() - t_shd, std::memory_order_relaxed);
 #endif
     if (!program) {
         return;
@@ -1353,16 +1356,16 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
     }
     AttachedTargets targets{};
 #ifdef __SWITCH__
-    const u64 t_tgt = NxTick();
+    const u64 t_tgt = detail ? NxTick() : 0;
 #endif
     if (!BindTargets(*program, targets)) {
 #ifdef __SWITCH__
-        g_nx_prof.tgt.fetch_add(NxTick() - t_tgt, std::memory_order_relaxed);
+        if (detail) g_nx_prof.tgt.fetch_add(NxTick() - t_tgt, std::memory_order_relaxed);
 #endif
         return;
     }
 #ifdef __SWITCH__
-    g_nx_prof.tgt.fetch_add(NxTick() - t_tgt, std::memory_order_relaxed);
+    if (detail) g_nx_prof.tgt.fetch_add(NxTick() - t_tgt, std::memory_order_relaxed);
 #endif
     state.BindVertexArray(vertex_array);
     state.UseProgram(program->handle);
@@ -1379,7 +1382,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
         trace_bind_stage = 'V';
     }
 #ifdef __SWITCH__
-    const u64 t_stg = NxTick();
+    const u64 t_stg = detail ? NxTick() : 0;
 #endif
     BindStage(vs_info, program->vs, program->vertex->glsl);
     if (program->fragment) {
@@ -1389,19 +1392,19 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
         BindStage(*program->fragment->info, program->fs, program->fragment->glsl);
     }
 #ifdef __SWITCH__
-    g_nx_prof.stg.fetch_add(NxTick() - t_stg, std::memory_order_relaxed);
+    if (detail) g_nx_prof.stg.fetch_add(NxTick() - t_stg, std::memory_order_relaxed);
 #endif
     // Elements on OpenGL ES have no base vertex here, and gl_VertexID would not include it anyway.
     const u32 moved_vertices = gles && (is_indexed || quad_list || rect_list) ? vertex_offset : 0;
     GLsizei rect_strips = 0;
 #ifdef __SWITCH__
-    const u64 t_vtx = NxTick();
+    const u64 t_vtx = detail ? NxTick() : 0;
 #endif
     const bool prepared =
         rect_tables ? PrepareIndexedRectangles(*program, index_offset, vertex_offset, instance_offset, rect_strips)
                     : BindVertexInputs(*program, instance_offset, moved_vertices, rect_list);
 #ifdef __SWITCH__
-    g_nx_prof.vtx.fetch_add(NxTick() - t_vtx, std::memory_order_relaxed);
+    if (detail) g_nx_prof.vtx.fetch_add(NxTick() - t_vtx, std::memory_order_relaxed);
 #endif
     if (!prepared) {
         static bool logged_drop = false;
@@ -1468,12 +1471,12 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
         return;
     }
 #ifdef __SWITCH__
-    const u64 t_cmt = NxTick();
+    const u64 t_cmt = detail ? NxTick() : 0;
 #endif
     CommitStreams();
 #ifdef __SWITCH__
-    g_nx_prof.cmt.fetch_add(NxTick() - t_cmt, std::memory_order_relaxed);
-    const u64 t_st = NxTick();
+    if (detail) g_nx_prof.cmt.fetch_add(NxTick() - t_cmt, std::memory_order_relaxed);
+    const u64 t_st = detail ? NxTick() : 0;
 #endif
 
     if (program->vertex_id_base >= 0 &&
@@ -1507,12 +1510,12 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
         state.PrimitiveRestartIndex(index16 ? 0xFFFFu : 0xFFFFFFFFu);
     }
 #ifdef __SWITCH__
-    g_nx_prof.st.fetch_add(NxTick() - t_st, std::memory_order_relaxed);
+    if (detail) g_nx_prof.st.fetch_add(NxTick() - t_st, std::memory_order_relaxed);
 #endif
 
     const GLsizei instances = GLsizei(regs.num_instances.NumInstances());
 #ifdef __SWITCH__
-    const u64 gl_t0 = NxTick();
+    const u64 gl_t0 = detail ? NxTick() : 0;
 #endif
     if (rect_tables) {
         gl::DrawArraysInstanced(mode, 0, RectStripVertices, rect_strips);
@@ -1536,7 +1539,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
         gl::DrawArraysInstanced(mode, GLint(vertex_offset), count, instances);
     }
 #ifdef __SWITCH__
-    g_nx_prof.gl_draw.fetch_add(NxTick() - gl_t0, std::memory_order_relaxed);
+    if (detail) g_nx_prof.gl_draw.fetch_add(NxTick() - gl_t0, std::memory_order_relaxed);
 #endif
     if (++draws_reaching_gl == 1) {
 #ifdef __SWITCH__

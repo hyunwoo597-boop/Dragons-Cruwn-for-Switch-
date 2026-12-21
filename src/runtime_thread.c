@@ -53,6 +53,9 @@ typedef struct GuestThread {
     void *argument, *result;
     ThreadAttr attr;
     char name[32];
+#ifdef __SWITCH__
+    int quiet_odin;
+#endif
     int detached, finished, joined, host_owned;
 #ifdef _WIN32
     dcp_jmp_buf exit_jump; /* no SEH unwinding through guest frames */
@@ -356,7 +359,7 @@ static void *host_start(void *p) {
     pthread_cond_broadcast(&finished_cond);
     pthread_mutex_unlock(&lock);
 #ifdef __SWITCH__
-    if (!strcmp(t->name, "guest")) {
+    if (!t->quiet_odin && !strcmp(t->name, "guest")) {
         extern void nx_platform_trace(const char *format, ...);
         nx_platform_trace("Thread '%s' exited: entry=%p result=%p\n", t->name, (void *)t->entry, t->result);
     }
@@ -394,6 +397,11 @@ static int32_t create(GuestThread **out,ThreadAttr **attr_slot,GuestEntry entry,
     else pthread_attr_setstacksize(&host,stack_bytes);
 #endif
 #endif
+#ifdef __SWITCH__
+    static unsigned unnamed;
+    t->quiet_odin = nx_odin_fast && !strcmp(t->name,"guest") &&
+                    __atomic_fetch_add(&unnamed, 1, __ATOMIC_RELAXED) >= 4;
+#endif
     publish(t);
     /* Publish the handle before the thread can run and inspect itself. */
     *out=t;
@@ -404,9 +412,12 @@ static int32_t create(GuestThread **out,ThreadAttr **attr_slot,GuestEntry entry,
     if (t->detached) pthread_detach(t->host);
 #endif
     pthread_mutex_lock(&lock); ++created; pthread_mutex_unlock(&lock);
+#ifdef __SWITCH__
+    if (!t->quiet_odin)
+#endif
     printf("Runtime: guest thread '%s' created (stack=%llu, prio=%d)\n",t->name,(unsigned long long)stack,t->attr.prio);
 #ifdef __SWITCH__
-    if (!strcmp(t->name, "guest")) {
+    if (!t->quiet_odin && !strcmp(t->name, "guest")) {
         extern void nx_platform_trace(const char *format, ...);
         nx_platform_trace("Thread '%s' created: entry=%p arg=%p\n", t->name, (void *)entry, argument);
     }

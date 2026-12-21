@@ -275,6 +275,7 @@ static void nx_cpu_register(const char *name);
 
 /* Only the installed Odin Asia title has this worker pool. Latch the policy
  * once so saving a menu choice cannot split a running pool across policies. */
+int nx_odin_fast;
 static int odin_pool, odin_balance;
 static void odin_init_workers(const char *root, const char *sched, const char *choice) {
     odin_pool = root && !strcmp(root, "sdmc:/switch/ps4nx/CUSA03873");
@@ -344,7 +345,10 @@ void nx_platform_thread_setup(const char *name, int ps4_prio) {
     }
     s32 prio1 = -1;
     svcGetThreadPriority(&prio1, CUR_THREAD_HANDLE);
-    nx_platform_trace("Sched: '%s' ps4=%d core %d->%d prio %d->%d mode=%s rc=0x%x/0x%x\n", name ? name : "?",
+    static unsigned unnamed;
+    if (!nx_odin_fast || !name || strcmp(name, "guest") || rc_mask || rc_prio ||
+        __atomic_fetch_add(&unnamed, 1, __ATOMIC_RELAXED) < 4)
+        nx_platform_trace("Sched: '%s' ps4=%d core %d->%d prio %d->%d mode=%s rc=0x%x/0x%x\n", name ? name : "?",
                       ps4_prio, core0, (int)svcGetCurrentProcessorNumber(), (int)prio0, (int)prio1,
                       mode ? mode : "off", (unsigned)rc_mask, (unsigned)rc_prio);
     extern void nx_hle_thread_begin(const char *name);
@@ -630,7 +634,8 @@ void nx_platform_trace(const char *format, ...) {
         if (g_trace_async && !g_trace_stop && g_trace_len + n <= sizeof(g_trace_buf)) {
             memcpy(g_trace_buf + g_trace_len, entry, n);
             g_trace_len += n;
-            pthread_cond_signal(&g_trace_cv);
+            // A nonempty queue already has a pending wakeup or an active writer.
+            if (!nx_odin_fast || g_trace_len == n) pthread_cond_signal(&g_trace_cv);
         } else {
             flush_bringup_locked(entry, n);
         }
@@ -707,6 +712,9 @@ void nx_platform_init(void) {
         setenv("MESA_SHADER_CACHE_DIR", nx_path(d, sizeof d, "cache"), 0);
     }
     load_ini();
+    const char *perf = getenv("DCP_ODIN_PERF");
+    nx_odin_fast = !strcmp(nx_platform_root(), "sdmc:/switch/ps4nx/CUSA03873") &&
+                   (!perf || strcmp(perf, "0"));
     odin_init_workers(nx_platform_root(), getenv("DCP_NX_SCHED"), getenv("DCP_ODIN_WORKERS"));
     {
         const char *logging = getenv("DCP_LOG_RECORDING");
@@ -736,6 +744,8 @@ void nx_platform_init(void) {
                           (unsigned long long)(htot >> 20));
     }
     { extern void nx_freeze_register_host(const char *); nx_freeze_register_host("process main"); }
+    if (odin_pool) nx_platform_trace("Odin FIX04: performance=%d workers=%s\n", nx_odin_fast,
+                                    odin_balance ? "balanced" : "system");
     socketInitializeDefault();
     nx_platform_trace("Switch: nxlink fd=%d\n", g_nxlink_sock);
     appletLockExit();

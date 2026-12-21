@@ -1,6 +1,12 @@
 /* Kernel event flags (sceKernel*EventFlag), adapted from gr2_pc's runtime_tlg.c. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#ifdef __SWITCH__
+#include "nx/nx_platform.h"
+#define ODIN_FAST nx_odin_fast
+#else
+#define ODIN_FAST 0
+#endif
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -59,7 +65,7 @@ static ABI int32_t ef_set(EventFlag *ef,uint64_t bits) {
     if (!ef_valid(ef)) return KERR_ESRCH;
     pthread_mutex_lock(&ef->lock);
     ef->bits|=bits;
-    pthread_cond_broadcast(&ef->cond);
+    if (!ODIN_FAST || ef->waiters) pthread_cond_broadcast(&ef->cond);
     pthread_mutex_unlock(&ef->lock);
     return 0;
 }
@@ -110,7 +116,7 @@ static ABI int32_t ef_wait(EventFlag *ef,uint64_t pattern,uint32_t mode,uint64_t
     pthread_mutex_lock(&ef->lock);
     if (ef->waiters && !(ef->attr & EF_ATTR_MULTI)) { pthread_mutex_unlock(&ef->lock); return KERR_EPERM; }
     struct timespec start, deadline;
-    clock_gettime(CLOCK_REALTIME,&start);
+    if (!ODIN_FAST || timeout_us) clock_gettime(CLOCK_REALTIME,&start);
     if (timeout_us) {
         uint64_t ns=(uint64_t)start.tv_nsec+(uint64_t)*timeout_us*1000;
         deadline.tv_sec=start.tv_sec+(time_t)(ns/1000000000); deadline.tv_nsec=(long)(ns%1000000000);
