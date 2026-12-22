@@ -6,6 +6,7 @@
  * instead, and the loader rewrites the load to `mov rax, gs:[0x1480+8*slot]` (TlsSlots),
  * the same 9-byte instruction with another displacement. */
 #define _GNU_SOURCE
+#include "nx/nx_wait.h"
 #include "runtime.h"
 #ifdef __SWITCH__
 #include "nx/x64_exec.h"
@@ -502,9 +503,11 @@ static ABI int32_t thread_yield(void) {
         streak = 0;
     }
     last_tick = now;
+    NXW_BEGIN();
     if (streak < 16) svcSleepThread(0);
     else if (streak < 48) svcSleepThread(10000);
     else svcSleepThread(50000);
+    NXW_END(NXW_YIELD);
 #else
     sched_yield();
 #endif

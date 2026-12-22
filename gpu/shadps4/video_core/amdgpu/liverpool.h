@@ -99,12 +99,23 @@ public:
     void SubmitGfx(std::span<const u32> dcb, std::span<const u32> ccb);
     void SubmitAsc(u32 gnm_vqid, std::span<const u32> acb);
 
-    void SubmitDone() noexcept {
+    /// Returns the number of this frame's end (1, 2, ...), for WaitFramesDone.
+    u64 SubmitDone() noexcept {
         std::scoped_lock lk{submit_mutex};
         mapped_queues[GfxQueueId].ccb_buffer_offset = 0;
         mapped_queues[GfxQueueId].dcb_buffer_offset = 0;
         submit_done = true;
+        const u64 index = ++dones_requested;
         submit_cv.notify_one();
+        return index;
+    }
+
+    /// Odin Sphere overlap test: waits until frame ends up to `index` are fully processed (labels written).
+    void WaitFramesDone(u64 index) {
+        std::unique_lock lk{submit_mutex};
+        while (dones_processed < index) {
+            done_cv.wait_for(lk, std::chrono::milliseconds(5));
+        }
     }
 
     void WaitGpuIdle() noexcept {
@@ -271,6 +282,9 @@ private:
     std::atomic<bool> submit_done{};
     std::mutex submit_mutex;
     std::condition_variable_any submit_cv;
+    u64 dones_requested{};
+    u64 dones_processed{};
+    std::condition_variable_any done_cv;
     std::queue<Common::UniqueFunction<void>> command_queue{};
     std::thread::id gpu_id;
 #if defined(__linux__) || defined(_WIN32)

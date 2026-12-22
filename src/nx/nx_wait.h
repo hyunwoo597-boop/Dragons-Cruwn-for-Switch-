@@ -6,7 +6,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-enum { NXW_GPU, NXW_COND, NXW_SEMA, NXW_FLAG, NXW_SLEEP, NXW_MUTEX, NXW_KINDS };
+enum { NXW_GPU, NXW_COND, NXW_SEMA, NXW_FLAG, NXW_SLEEP, NXW_MUTEX, NXW_SUBMIT, NXW_YIELD, NXW_KINDS };
 #ifdef __SWITCH__
 uint64_t nx_wait_begin(void);
 void nx_wait_end(int kind, uint64_t t0);

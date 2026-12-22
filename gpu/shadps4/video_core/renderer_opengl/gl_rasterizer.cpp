@@ -1979,10 +1979,11 @@ void Rasterizer::OnFlip() {
         if (tracing) {
             EndDrawTrace((base + "_glsl.txt").c_str());
             tracing = false;
-            OdinCopyToLog((base + ".txt").c_str(), 96 * 1024);
+            OdinCopyToLog((base + ".txt").c_str(), 640 * 1024);
             OdinCopyToLog((base + "_glsl.txt").c_str(), 160 * 1024);
         }
-        if (flips == 90 || flips == 300) {
+        // Boot notice frames, then one frame every 20 s (a stuck black room shows in the next one).
+        if (flips == 90 || flips == 300 || (flips > 600 && flips % 1200 == 0)) {
             BeginDrawTrace((base + ".txt").c_str(), flips);
             tracing = trace_file != nullptr;
             nx_platform_trace("OdinTrace: tracing flip %u (%s)\n", flips, tracing ? "on" : "could not open");
