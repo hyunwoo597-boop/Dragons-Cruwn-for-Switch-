@@ -2006,6 +2006,8 @@ void Rasterizer::BeginDrawTrace(const char* path, u32 frame_num) {
     trace_programs.clear();
     trace_file = std::fopen(path, "w");
     if (trace_file) {
+        // One large buffer: the SD card is slow with small writes (a 1000-draw trace took a minute).
+        std::setvbuf(trace_file, nullptr, _IOFBF, 4u << 20);
         std::fprintf(trace_file, "=== DRAW TRACE frame=%u ===\n", frame_num);
     }
 }
@@ -2020,6 +2022,7 @@ void Rasterizer::EndDrawTrace(const char* shaders_path) {
     trace_file = nullptr;
     if (shaders_path) {
         if (std::FILE* sf = std::fopen(shaders_path, "w")) {
+            std::setvbuf(sf, nullptr, _IOFBF, 1u << 20);
             for (const auto& [key, count] : trace_programs) {
                 const auto& [vs, fs, exp] = key;
                 const auto src = Shader::Backend::GLSL::LinkStages(

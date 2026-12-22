@@ -755,6 +755,31 @@ void Presenter::Show(const Frame& frame, bool is_game_frame) {
 #ifdef DCP_SWITCH_OPENGL_ONLY
     DrawSplash(state, show_program, vertex_array, linear_sampler, window_width, window_height);
 #endif
+#ifdef __SWITCH__
+    // Odin Sphere: how bright the shown frame is, every 300 game frames (Screen: lines), so a black screen
+    // shows in the log and can be matched with the draw traces.
+    if (is_game_frame && OdinPerf::Odin() && gl::ReadPixels) {
+        static u32 shown = 0;
+        if (++shown % 300 == 0) {
+            u64 sum = 0;
+            u32 lit = 0, n = 0;
+            gl::BindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+            for (int gy = 1; gy <= 6; ++gy) {
+                for (int gx = 1; gx <= 10; ++gx) {
+                    u8 px[4]{};
+                    gl::ReadPixels(window_width * gx / 11, window_height * gy / 7, 1, 1, GL_RGBA,
+                                   GL_UNSIGNED_BYTE, px);
+                    const u32 luma = (u32(px[0]) * 77 + u32(px[1]) * 150 + u32(px[2]) * 29) >> 8;
+                    sum += luma;
+                    lit += luma > 16;
+                    ++n;
+                }
+            }
+            nx_platform_trace("Screen: frame=%u brightness=%llu/255 lit=%u/%u%s\n", shown,
+                              (unsigned long long)(sum / n), lit, n, lit == 0 ? " (black)" : "");
+        }
+    }
+#endif
     DcpOverlay::RenderOpenGL(u32(window_width), u32(window_height));
     // ImGui sets state behind the tracker's back.
     state.Invalidate();
