@@ -1945,16 +1945,18 @@ void Rasterizer::ForgetStreamCopies() {
 // Odin Sphere boot notice: the draws of two notice-screen frames go into the run log (OdinTrace lines),
 // to find what draws the stray lines there.
 static void OdinCopyToLog(const char* path, size_t limit) {
-    std::FILE* f = std::fopen(path, "r");
+    // One bulk write into the run log (stdout): copying it line by line flushed the SD card ~10000 times and
+    // froze the game for a minute.
+    std::FILE* f = std::fopen(path, "rb");
     if (!f) return;
-    char line[900];
-    size_t total = 0;
-    while (std::fgets(line, sizeof line, f) && total < limit) {
-        total += std::strlen(line);
-        nx_platform_trace("OdinTrace: %s", line);
-    }
+    std::vector<char> buf(limit);
+    const size_t n = std::fread(buf.data(), 1, buf.size(), f);
     std::fclose(f);
     std::remove(path);
+    std::fputs("OdinTrace: ---- begin ----\n", stdout);
+    std::fwrite(buf.data(), 1, n, stdout);
+    std::fputs("\nOdinTrace: ---- end ----\n", stdout);
+    std::fflush(stdout);
 }
 #endif
 
@@ -1980,10 +1982,10 @@ void Rasterizer::OnFlip() {
             EndDrawTrace((base + "_glsl.txt").c_str());
             tracing = false;
             OdinCopyToLog((base + ".txt").c_str(), 640 * 1024);
-            OdinCopyToLog((base + "_glsl.txt").c_str(), 160 * 1024);
+            OdinCopyToLog((base + "_glsl.txt").c_str(), 256 * 1024);
         }
         // Boot notice frames, then one frame every 20 s (a stuck black room shows in the next one).
-        if (flips == 90 || flips == 300 || (flips > 600 && flips % 1200 == 0)) {
+        if (flips == 300 || (flips > 600 && flips % 1200 == 0)) {
             BeginDrawTrace((base + ".txt").c_str(), flips);
             tracing = trace_file != nullptr;
             nx_platform_trace("OdinTrace: tracing flip %u (%s)\n", flips, tracing ? "on" : "could not open");
