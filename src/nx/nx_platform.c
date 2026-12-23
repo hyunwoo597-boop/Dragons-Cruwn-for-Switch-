@@ -324,7 +324,15 @@ void nx_platform_thread_setup(const char *name, int ps4_prio) {
             }
         } else {
             rc_mask = is_main ? svcSetThreadCoreMask(CUR_THREAD_HANDLE, 0, 0x1) : svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 0x3);
-            rc_prio = svcSetThreadPriority(CUR_THREAD_HANDLE, 59);
+            /* Every title (first measured on Odin Sphere): other guest threads spill onto core 0 at priority 59,
+             * which Horizon rotates every 10 ms, so the main thread waited a full slice behind them (81% of its
+             * time neither running nor blocked). Main gets priority 58: it runs whenever it is ready, the others
+             * take core 0 when it blocks. MAIN_PRIO=0 (or ODIN_MAIN_PRIO=0) in nx.ini gives it 59 again. */
+            const char *main_prio = getenv("DCP_MAIN_PRIO");
+            const char *odin_prio = getenv("DCP_ODIN_MAIN_PRIO");
+            const int raise = is_main && !(main_prio && main_prio[0] == '0') && !(odin_prio && odin_prio[0] == '0');
+            rc_prio = svcSetThreadPriority(CUR_THREAD_HANDLE, raise ? 58 : 59);
+            if (raise) mode = "main58";
         }
         svcSleepThread(-1);
     } else if (mode && (!strcmp(mode, "spread") || !strcmp(mode, "mapped"))) {
