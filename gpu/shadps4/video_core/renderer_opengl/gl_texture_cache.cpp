@@ -1358,6 +1358,7 @@ void TextureCache::NextFrame() {
     // residency infrequently so the last log shows whether cache growth or arena
     // fragmentation preceded a HOME-screen exit, even without a GL OOM message.
     if (frame % 600 == 0) {
+        const u64 report_start = NxTick();
         size_t count = 0, targets = 0, missing = 0;
         uint64_t guest_bytes = 0, target_bytes = 0;
         for (const auto& [address, list] : images) {
@@ -1372,10 +1373,11 @@ void TextureCache::NextFrame() {
                 if (!image->handle) ++missing;
             }
         }
-        uint64_t heap_total = 0, heap_free = 0;
+        static uint64_t heap_total = 0, heap_free = 0;
         uint64_t arena_used = 0, arena_free = 0, arena_big = 0;
         int arena_allocations = 0, arena_spans = 0;
-        nx_platform_heap_info(&heap_total, &heap_free);
+        // Walks the whole heap under its lock: every sixth report only, the value in between is the last one.
+        if (frame % 3600 == 0 || heap_total == 0) nx_platform_heap_info(&heap_total, &heap_free);
         nx_large_arena_stats(&arena_used, &arena_free, &arena_big,
                              &arena_allocations, &arena_spans);
         nx_platform_trace("TextureCache: frame=%llu images=%zu guest=%lluMiB targets=%zu/%lluMiB missing=%zu heap_free=%lluMiB arena=%llu/%lluMiB big=%lluMiB spans=%d/%d\n",
@@ -1424,6 +1426,7 @@ void TextureCache::NextFrame() {
             OdinPerf::shader_queries = OdinPerf::shader_hits = 0;
         }
         nx_platform_cpu_report();
+        nx_platform_trace("Report: %.2f ms on the render thread\n", double(NxTick() - report_start) / 19200.0);
     }
 #endif
 }

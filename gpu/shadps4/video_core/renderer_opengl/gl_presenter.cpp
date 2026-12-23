@@ -758,7 +758,12 @@ void Presenter::Show(const Frame& frame, bool is_game_frame) {
 #ifdef __SWITCH__
     // Odin Sphere: how bright the shown frame is, every 300 game frames (Screen: lines), so a black screen
     // shows in the log and can be matched with the draw traces.
-    if (is_game_frame && OdinPerf::Odin() && gl::ReadPixels) {
+    // Reading the screen waits for the GPU, a hitch of its own: only with ODIN_SCREEN=1 in nx.ini.
+    static const bool probe_screen = [] {
+        const char* v = std::getenv("DCP_ODIN_SCREEN");
+        return v && v[0] == '1';
+    }();
+    if (probe_screen && is_game_frame && OdinPerf::Odin() && gl::ReadPixels) {
         static u32 shown = 0;
         if (++shown % 300 == 0) {
             u64 sum = 0;
