@@ -680,6 +680,17 @@ GraphicsProgram* ShaderCache::GetGraphics(const AmdGpu::Regs& regs, bool rect_ta
     return program;
 }
 
+bool ShaderCache::ResyncStage(StageModule& module, const AmdGpu::ShaderProgram& program) {
+    // Only the program's address and user data are read here.
+    const Shader::ShaderParams params{
+        .user_data = program.user_data,
+        .code = std::span<const u32>{program.Address<const u32*>(), size_t(0)},
+        .hash = 0,
+    };
+    SyncStageUserData(*module.info, params);
+    return module.spec.Matches(*module.info, module.spec.runtime_info, {}, false);
+}
+
 Shader::Info* ShaderCache::GetCompute(const AmdGpu::ComputeProgram& program) {
     const auto params = AmdGpu::GetParams(program);
     Shader::RuntimeInfo runtime_info{};

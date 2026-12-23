@@ -40,6 +40,11 @@ public:
         return copy_generation;
     }
 
+    /// Moves whenever an offset handed out earlier may no longer be used by a new draw.
+    [[nodiscard]] u64 Epoch() const {
+        return u64(copy_generation) << 32 | fenced_segments;
+    }
+
     [[nodiscard]] u32 Capacity() const {
         return capacity;
     }

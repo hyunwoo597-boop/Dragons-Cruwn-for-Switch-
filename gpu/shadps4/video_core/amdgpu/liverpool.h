@@ -70,6 +70,16 @@ struct Liverpool {
     /// dcp: register blocks written since the last draw handed to the draw recording thread
     /// (Rasterizer::PostDraw sends them along).
     RegDirty pipe_dirty;
+    /// PS4NX (OpenGL): lets a draw see that nothing but its vertices changed since the draw before it. `draw_state`
+    /// moves when a register takes a new value or a packet does anything else than set registers or draw; the user
+    /// data of the vertex and pixel stage (pointers and small constants) are counted apart.
+    struct StateGenerations {
+        u64 draw_state{1};
+        u64 vs_user_data{1};
+        u64 ps_user_data{1};
+    };
+    StateGenerations generations;
+    void ApplyTrackedRegisterPacket(const PM4Header* header);
     /// dcp: fence writes handed to the draw recording thread and not yet done there: a
     /// WaitRegMem on one of them is met in stream order without waiting for that thread.
     struct PendingFence {
