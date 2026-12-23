@@ -520,7 +520,7 @@ int nx_platform_cpu_report_str(char *buf, size_t size) {
     /* Where the busiest guest threads spent the interval: running, blocked by kind, and "ready" (the rest:
      * runnable but waiting for a core, or in Box64/host code outside these waits). */
     if (g_wait_census) {
-        static const char *kinds[NXW_KINDS] = {"gpu", "cond", "sema", "flag", "sleep", "mutex", "submit", "yield"};
+        static const char *kinds[NXW_KINDS] = {"gpu", "cond", "sema", "flag", "sleep", "mutex", "submit", "yield", "vblank"};
         int shown = 0;
         for (int k = 0; k < n && shown < 6; ++k) {
             if (strncmp(use[k].name, "Gpu", 3) == 0 || strncmp(use[k].name, "Presenter", 9) == 0) continue;
@@ -614,13 +614,22 @@ int nx_platform_handheld(void) {
 #ifdef __SWITCH__
 static pthread_mutex_t g_trace_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_trace_cv = PTHREAD_COND_INITIALIZER;
-static char g_trace_buf[16384];
+static char g_trace_buf[32768];
 static size_t g_trace_len = 0;
+/* The same lines without the timestamp, for stdout (the run log). stdout is line buffered: printing on the calling
+ * thread was one SD write a line, and the ~15 report lines every 600 frames froze the GPU thread over 100 ms. */
+static char g_out_buf[32768];
+static size_t g_out_len = 0;
 static int g_trace_async = 0;
 static int g_trace_stop = 0;
 static pthread_t g_trace_thread;
 
 static void flush_bringup_locked(const char *extra, size_t extra_len) {
+    if (g_out_len) {
+        fwrite(g_out_buf, 1, g_out_len, stdout);
+        fflush(stdout);
+        g_out_len = 0;
+    }
     if (g_trace_len == 0 && extra_len == 0) return;
     char bl_path[300];
     FILE *f = fopen(nx_path(bl_path, sizeof bl_path, "logs/bringup.log"), "a");
@@ -635,7 +644,7 @@ static void flush_bringup_locked(const char *extra, size_t extra_len) {
 static void *nx_trace_worker(void *arg) {
     (void)arg;
     svcSetThreadPriority(CUR_THREAD_HANDLE, 61);
-    char local[16384];
+    static char local[sizeof g_trace_buf], out[sizeof g_out_buf]; /* one worker; too large for its stack */
     for (;;) {
         pthread_mutex_lock(&g_trace_lock);
         while (!g_trace_stop && g_trace_len == 0) {
@@ -646,8 +655,22 @@ static void *nx_trace_worker(void *arg) {
             memcpy(local, g_trace_buf, n);
             g_trace_len = 0;
         }
+        const size_t m = g_out_len;
+        if (m) {
+            memcpy(out, g_out_buf, m);
+            g_out_len = 0;
+        }
         const int stop = g_trace_stop;
         pthread_mutex_unlock(&g_trace_lock);
+        if (m) {
+            /* write(), not fwrite(): holding stdout's lock through a slow SD write would stall every printf. */
+            size_t done = 0;
+            while (done < m) {
+                const ssize_t w = write(STDOUT_FILENO, out + done, m - done);
+                if (w <= 0) break;
+                done += (size_t)w;
+            }
+        }
         if (n) {
             char bl_path[300];
             FILE *f = fopen(nx_path(bl_path, sizeof bl_path, "logs/bringup.log"), "a");
@@ -701,11 +724,20 @@ void nx_platform_trace(const char *format, ...) {
                                    (unsigned long long)(armTicksToNs(armGetSystemTick()) / 1000000ULL),
                                    line);
     pthread_mutex_lock(&g_trace_lock);
-    printf("%s", line);
-    if (!g_trace_async) fflush(stdout);
+    const size_t line_len = strlen(line);
     if (entry_len > 0) {
         const size_t n = (size_t)entry_len < sizeof(entry) ? (size_t)entry_len : sizeof(entry) - 1;
-        if (g_trace_async && !g_trace_stop && g_trace_len + n <= sizeof(g_trace_buf)) {
+        const int queued = g_trace_async && !g_trace_stop && g_trace_len + n <= sizeof(g_trace_buf) &&
+                           g_out_len + line_len <= sizeof(g_out_buf);
+        if (!queued) {
+            if (g_out_len) fwrite(g_out_buf, 1, g_out_len, stdout); /* earlier lines first */
+            g_out_len = 0;
+            printf("%s", line);
+            fflush(stdout);
+        }
+        if (queued) {
+            memcpy(g_out_buf + g_out_len, line, line_len);
+            g_out_len += line_len;
             memcpy(g_trace_buf + g_trace_len, entry, n);
             g_trace_len += n;
             // A nonempty queue already has a pending wakeup or an active writer.

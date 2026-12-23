@@ -4,6 +4,10 @@
 #include "dcp_toggles.h"
 #ifdef __SWITCH__
 #include "nx/nx_platform.h"
+#include "nx/nx_wait.h"
+#include <chrono>
+#include <cstdlib>
+#include <thread>
 #endif
 #include "common/assert.h"
 #include "common/elf_info.h"
@@ -390,6 +394,37 @@ s32 PS4_SYSV_ABI sceVideoOutWaitVblank(s32 handle) {
     }
 
     DcpStats::WaitTimer wait_timer{DcpStats::vblank_wait_ns};
+#ifdef __SWITCH__
+    // Odin Sphere ends every frame with this call, so a 24 ms frame took 33 ms, with nothing done meanwhile. A caller
+    // that comes back later than one vblank period after its last return has missed that vblank already: it returns
+    // now. One that is early waits out the rest of the period, so returns stay at least a period apart and a game
+    // paced by this call never runs above 60. VBLANK_NOW=0 in nx.ini waits for the next vblank again.
+    static const bool late_returns_now = [] {
+        const char* v = std::getenv("DCP_VBLANK_NOW");
+        const bool on = !(v && v[0] == '0');
+        nx_platform_trace("VideoOut: vblank waits %s\n", on ? "return at once when late" : "for the next vblank");
+        return on;
+    }();
+    struct NxwScope {
+        uint64_t t0 = nx_wait_begin();
+        ~NxwScope() { nx_wait_end(NXW_VBLANK, t0); }
+    } nxw_scope;
+    if (late_returns_now) {
+        using Clock = std::chrono::steady_clock;
+        const std::chrono::nanoseconds period(1000000000 / EmulatorSettings.GetVblankFrequency());
+        static thread_local Clock::time_point last_return{};
+        const auto due = last_return + period;
+        const auto now = Clock::now();
+        if (now >= due) {
+            last_return = now;
+            return ORBIS_OK;
+        }
+        std::this_thread::sleep_for(due - now);
+        // From the due time, not the wake-up, so timer overshoot does not add up to less than 60.
+        last_return = due;
+        return ORBIS_OK;
+    }
+#endif
     std::unique_lock lock{port->vo_mutex};
     const auto prev_counter = port->vblank_status.count;
     port->vblank_cv.wait(lock, [&]() { return prev_counter != port->vblank_status.count; });
