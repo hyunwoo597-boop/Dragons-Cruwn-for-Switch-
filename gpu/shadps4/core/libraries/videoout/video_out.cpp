@@ -387,6 +387,16 @@ s32 PS4_SYSV_ABI sceVideoOutGetDeviceCapabilityInfo(
     return ORBIS_OK;
 }
 
+#ifdef __SWITCH__
+// The calling thread's next return from sceVideoOutWaitVblank; the epoch until its first call (and with VBLANK_NOW=0).
+static thread_local std::chrono::steady_clock::time_point vblank_due{};
+extern "C" uint64_t dcp_vblank_slack_ns(void) {
+    const auto left = vblank_due - std::chrono::steady_clock::now() - std::chrono::milliseconds(1);
+    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(left).count();
+    return ns > 200000 ? static_cast<uint64_t>(ns) : 0;
+}
+#endif
+
 s32 PS4_SYSV_ABI sceVideoOutWaitVblank(s32 handle) {
     auto* port = driver->GetPort(handle);
     if (!port) {
@@ -417,11 +427,13 @@ s32 PS4_SYSV_ABI sceVideoOutWaitVblank(s32 handle) {
         const auto now = Clock::now();
         if (now >= due) {
             last_return = now;
+            vblank_due = now + period;
             return ORBIS_OK;
         }
         std::this_thread::sleep_for(due - now);
         // From the due time, not the wake-up, so timer overshoot does not add up to less than 60.
         last_return = due;
+        vblank_due = due + period;
         return ORBIS_OK;
     }
 #endif

@@ -5,6 +5,8 @@
 #ifdef __SWITCH__
 #include "nx/nx_platform.h"
 #define ODIN_FAST nx_odin_fast
+/* Time until the calling thread's next return from sceVideoOutWaitVblank, less a safety margin; 0 when late (video_out.cpp). */
+uint64_t dcp_vblank_slack_ns(void);
 #else
 #define ODIN_FAST 0
 #endif
@@ -37,6 +39,8 @@ typedef struct {
     pthread_mutex_t lock;
     pthread_cond_t cond;
     char name[32];
+    int render_gate, pollers; /* Odin Sphere's RenderDLEventFlag; polls waiting for its bits to clear */
+    pthread_cond_t cleared;
 } EventFlag;
 
 static ABI int32_t ef_create(EventFlag **out,const char *name,uint32_t attr,uint64_t init,const void *param) {
@@ -47,7 +51,15 @@ static ABI int32_t ef_create(EventFlag **out,const char *name,uint32_t attr,uint
     ef->magic=EF_MAGIC; ef->attr=attr; ef->bits=init;
     pthread_mutex_init(&ef->lock,NULL);
     pthread_cond_init(&ef->cond,NULL);
+    pthread_cond_init(&ef->cleared,NULL);
     snprintf(ef->name,sizeof(ef->name),"%s",name ? name : "");
+#ifdef __SWITCH__
+    if (ODIN_FAST && !strcmp(ef->name,"RenderDLEventFlag")) {
+        const char *v=getenv("DCP_RENDER_CATCH");
+        ef->render_gate=!(v && v[0]=='0');
+        nx_platform_trace("Odin: late frames %s\n",ef->render_gate ? "caught in the spare time of a tick" : "skipped");
+    }
+#endif
     *out=ef; return 0;
 }
 static int ef_valid(const EventFlag *ef) { return ef && ef->magic==EF_MAGIC && !ef->deleted; }
@@ -56,10 +68,11 @@ static ABI int32_t ef_delete(EventFlag *ef) {
     pthread_mutex_lock(&ef->lock);
     ef->deleted=1;
     pthread_cond_broadcast(&ef->cond);
-    int busy=ef->waiters;
+    pthread_cond_broadcast(&ef->cleared);
+    int busy=ef->waiters+ef->pollers;
     pthread_mutex_unlock(&ef->lock);
     /* Waiters return ESRCH; the object is leaked if any were blocked, since they still read it. */
-    if (!busy) { ef->magic=0; pthread_cond_destroy(&ef->cond); pthread_mutex_destroy(&ef->lock); free(ef); }
+    if (!busy) { ef->magic=0; pthread_cond_destroy(&ef->cond); pthread_cond_destroy(&ef->cleared); pthread_mutex_destroy(&ef->lock); free(ef); }
     return 0;
 }
 static ABI int32_t ef_set(EventFlag *ef,uint64_t bits) {
@@ -74,6 +87,7 @@ static ABI int32_t ef_clear(EventFlag *ef,uint64_t mask) {
     if (!ef_valid(ef)) return KERR_ESRCH;
     pthread_mutex_lock(&ef->lock);
     ef->bits&=mask;
+    if (ef->pollers) pthread_cond_broadcast(&ef->cleared);
     pthread_mutex_unlock(&ef->lock);
     return 0;
 }
@@ -100,10 +114,44 @@ static int ef_mode_ok(uint32_t mode) {
     uint32_t wait=mode & 3, clear=mode & 0x30;
     return (wait==EF_WAIT_AND || wait==EF_WAIT_OR) && clear!=0x30 && !(mode & ~UINT32_C(0x33));
 }
+#ifdef __SWITCH__
+/* Odin Sphere's main loop runs at 60 Hz and asks once per tick whether the render thread is done (its bit cleared). A
+ * render even 1 ms late lost the whole tick: 18 ms of drawing showed as 33 ms. The loop sleeps out the rest of the tick
+ * right after this poll, so the poll waits for the render in that spare time instead; the game's speed is unchanged.
+ * RENDER_CATCH=0 in nx.ini turns it off. Called with the lock held. */
+static void render_catch(EventFlag *ef,uint64_t pattern,uint32_t mode) {
+    static unsigned polls,caught,skipped;
+    static uint64_t waited_ns;
+    if (ef_match(ef->bits,pattern,mode)) {
+        const uint64_t slack=dcp_vblank_slack_ns();
+        if (slack) {
+            struct timespec start,deadline,now;
+            clock_gettime(CLOCK_REALTIME,&start);
+            const uint64_t ns=(uint64_t)start.tv_nsec+slack;
+            deadline.tv_sec=start.tv_sec+(time_t)(ns/1000000000); deadline.tv_nsec=(long)(ns%1000000000);
+            ++ef->pollers;
+            while (!ef->deleted && ef_match(ef->bits,pattern,mode))
+                if (pthread_cond_timedwait(&ef->cleared,&ef->lock,&deadline)==ETIMEDOUT) break;
+            --ef->pollers;
+            clock_gettime(CLOCK_REALTIME,&now);
+            waited_ns+=(uint64_t)((int64_t)(now.tv_sec-start.tv_sec)*1000000000+(now.tv_nsec-start.tv_nsec));
+        }
+        if (ef_match(ef->bits,pattern,mode)) ++skipped; else ++caught;
+    }
+    if (++polls>=1800) { /* two polls per drawn frame, one per skipped tick */
+        nx_platform_trace("OdinCatch: ticks=%u drawn=%u caught=%u skipped=%u waited=%.1fms\n",polls-(polls-skipped)/2,
+                          (polls-skipped)/2,caught,skipped,caught+skipped ? waited_ns/1e6/(caught+skipped) : 0.0);
+        polls=caught=skipped=0; waited_ns=0;
+    }
+}
+#endif
 static ABI int32_t ef_poll(EventFlag *ef,uint64_t pattern,uint32_t mode,uint64_t *result) {
     if (!ef_valid(ef)) return KERR_ESRCH;
     if (!pattern || !ef_mode_ok(mode)) return KERR_EINVAL;
     pthread_mutex_lock(&ef->lock);
+#ifdef __SWITCH__
+    if (ef->render_gate) render_catch(ef,pattern,mode);
+#endif
     int32_t r=KERR_EBUSY;
     if (!(ef->waiters && !(ef->attr & EF_ATTR_MULTI)) && ef_match(ef->bits,pattern,mode)) {
         ef_consume(ef,pattern,mode,result); r=0;
