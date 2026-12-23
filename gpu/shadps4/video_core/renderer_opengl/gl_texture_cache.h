@@ -98,6 +98,17 @@ public:
         on_destroy = std::move(callback);
     }
 
+    /// While equal, the images found for a draw are still the ones to bind, checked for this frame.
+    struct BindEpoch {
+        u64 resolved;
+        u64 host_writes;
+        u64 frame;
+        bool operator==(const BindEpoch&) const = default;
+    };
+    [[nodiscard]] BindEpoch Epoch() const {
+        return {resolve_generation, host_write_generation.load(std::memory_order_acquire), frame};
+    }
+
     void RegisterMeta(VAddr address);
     bool ClearMeta(VAddr address);
     bool IsMeta(VAddr address) const;

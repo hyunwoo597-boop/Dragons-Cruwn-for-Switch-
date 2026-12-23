@@ -1406,12 +1406,20 @@ void TextureCache::NextFrame() {
         if (OdinPerf::Odin()) {
             // Where draw time goes: shader lookup, render targets, textures/staging, vertices, uniforms, state, GL call.
             static u64 dl[8]{};
+            static u64 prev_draws = 0;
             const u64 dn[8] = {g_nx_prof.draw_count.load(), g_nx_prof.shd.load(), g_nx_prof.tgt.load(), g_nx_prof.stg.load(),
                                g_nx_prof.vtx.load(), g_nx_prof.cmt.load(), g_nx_prof.st.load(), g_nx_prof.gl_draw.load()};
             const auto dms = [&](int i) { return double(dn[i] - dl[i]) / 19200.0 / 600.0; };
             nx_platform_trace("ProfDraw: draws=%llu shader=%.2f targets=%.2f bind=%.2f vertex=%.2f uniform=%.2f state=%.2f gl=%.2f (ms per frame)\n",
                               (unsigned long long)((dn[0] - dl[0]) / 600), dms(1), dms(2), dms(3), dms(4), dms(5), dms(6), dms(7));
             for (int i = 0; i < 8; ++i) dl[i] = dn[i];
+            static u64 rl[2]{};
+            const u64 rn[2] = {g_nx_prof.repeats.load(), g_nx_prof.repeats_ps.load()};
+            nx_platform_trace("ProfRepeat: draws=%llu kept_state=%llu kept_textures=%llu (per frame)\n",
+                              (unsigned long long)((dn[0] - prev_draws) / 600),
+                              (unsigned long long)((rn[0] - rl[0]) / 600), (unsigned long long)((rn[1] - rl[1]) / 600));
+            prev_draws = dn[0];
+            for (int i = 0; i < 2; ++i) rl[i] = rn[i];
             nx_platform_trace("Shaders: built=%u (%.0f ms, worst %.0f ms) from SD cache=%u\n", OdinPerf::programs_built,
                               OdinPerf::program_build_ms, OdinPerf::program_worst_ms, OdinPerf::programs_loaded);
             OdinPerf::programs_built = OdinPerf::programs_loaded = 0;

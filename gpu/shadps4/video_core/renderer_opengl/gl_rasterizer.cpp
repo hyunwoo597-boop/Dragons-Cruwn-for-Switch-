@@ -339,6 +339,7 @@ bool Rasterizer::FilterDraw() {
 }
 
 void Rasterizer::EliminateFastClear() {
+    last_draw.valid = false;
     const auto& buffer = liverpool->regs.color_buffers[0];
     if (!buffer || !buffer.info.fast_clear) {
         return;
@@ -357,6 +358,7 @@ void Rasterizer::EliminateFastClear() {
 }
 
 void Rasterizer::Resolve() {
+    last_draw.valid = false;
     const auto& regs = liverpool->regs;
     Image* source = texture_cache.FindColorTarget(regs.color_buffers[0], liverpool->last_cb_extent[0]);
     Image* target = texture_cache.FindColorTarget(regs.color_buffers[1], liverpool->last_cb_extent[1]);
@@ -825,6 +827,16 @@ void Rasterizer::SetEnabledAttributes(u32 wanted) {
     enabled_attributes = wanted;
 }
 
+/// FindVertexFormat by the guest's own format numbers, remembered (GPU thread only).
+static const VertexFormat* CachedVertexFormat(AmdGpu::DataFormat data, AmdGpu::NumberFormat number) {
+    static std::array<const VertexFormat*, 64 * 16> known{};
+    const u32 index = (u32(data) & 63) << 4 | (u32(number) & 15);
+    if (!known[index]) {
+        known[index] = FindVertexFormat(Vulkan::LiverpoolToVK::TrySurfaceFormat(data, number));
+    }
+    return known[index];
+}
+
 // `first_vertex` moves the attributes themselves when the draw has no way to say it (OpenGL ES).
 bool Rasterizer::BindVertexInputs(const GraphicsProgram& program, u32 first_instance, u32 first_vertex,
                                   bool rect_list) {
@@ -855,10 +867,10 @@ bool Rasterizer::BindVertexInputs(const GraphicsProgram& program, u32 first_inst
             if (buffer.base_address == 0 || buffer.GetSize() == 0) {
                 continue;
             }
-            const auto vk_format =
-                Vulkan::LiverpoolToVK::TrySurfaceFormat(buffer.GetDataFmt(), buffer.GetNumberFmt());
-            const auto* format = FindVertexFormat(vk_format);
+            const auto* format = CachedVertexFormat(buffer.GetDataFmt(), buffer.GetNumberFmt());
             if (!format) {
+                const auto vk_format =
+                    Vulkan::LiverpoolToVK::TrySurfaceFormat(buffer.GetDataFmt(), buffer.GetNumberFmt());
                 Report(fmt::format("unsupported vertex format {}", vk::to_string(vk_format)));
                 continue;
             }
@@ -1339,11 +1351,52 @@ bool Rasterizer::IndexedRectTables() {
 #endif
 }
 
+// Most draws of a busy scene (842 of 1079 in a traced Odin Sphere fight) are small quads that repeat the previous
+// draw's shaders, textures, targets and blending and only point at other vertices. Everything the previous draw bound
+// is still bound then. Any register with a new value, any other packet, a texture upload or a new frame ends the run.
+// REPEAT_DRAW=0 in nx.ini turns it off.
+bool Rasterizer::Repeats(bool is_indexed, bool& bind_vs, bool& bind_ps) {
+    static const bool enabled = [] {
+        const char* v = std::getenv("DCP_REPEAT_DRAW");
+        const bool on = !(v && v[0] == '0');
+        std::printf("OpenGL: repeated draw state %s\n", on ? "kept" : "set again for every draw");
+        return on;
+    }();
+    if (!last_draw.valid) {
+        return false;
+    }
+    last_draw.valid = false;
+    const auto& now = liverpool->generations;
+    if (!enabled || trace_file || now.draw_state != last_draw.draw_state || is_indexed != last_draw.indexed ||
+        texture_cache.Epoch() != last_draw.images) {
+        return false;
+    }
+    BeginStreams();
+    if (shader_ring.Epoch() != last_draw.ring_epoch) {
+        return false;
+    }
+    auto& program = *last_draw.program;
+    bind_vs = now.vs_user_data != last_draw.vs_user_data;
+    if (bind_vs && !ShaderCache::ResyncStage(*program.vertex, liverpool->regs.vs_program)) {
+        return false;
+    }
+    bind_ps = program.fragment && now.ps_user_data != last_draw.ps_user_data;
+    if (bind_ps && !ShaderCache::ResyncStage(*program.fragment, liverpool->regs.ps_program)) {
+        return false;
+    }
+    // A texture both stages sample has one set of view parameters: the pixel stage sets them last.
+    bind_ps |= program.fragment && bind_vs && !program.vertex->glsl.samplers.empty();
+    last_draw.vs_user_data = now.vs_user_data;
+    last_draw.ps_user_data = now.ps_user_data;
+    last_draw.valid = true;
+    return true;
+}
+
 void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedDraw*) {
 #ifdef __SWITCH__
     struct DrawScope {
         u64 t0 = NxTick();
-        ~DrawScope() { g_nx_prof.draw.fetch_add(NxTick() - t0, std::memory_order_relaxed); }
+        ~DrawScope() { NxAdd(g_nx_prof.draw, NxTick() - t0); }
     } draw_scope;
 #endif
     ++draws;
@@ -1356,12 +1409,21 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
 #ifdef __SWITCH__
     // Sub-timers: cheap counter reads, reported for Odin Sphere as the ProfDraw line.
     constexpr bool detail = true;
-    g_nx_prof.draw_count.fetch_add(1, std::memory_order_relaxed);
+    NxAdd(g_nx_prof.draw_count, 1);
     const u64 t_shd = detail ? NxTick() : 0;
 #endif
-    GraphicsProgram* program = shaders.GetGraphics(regs, rect_tables);
+    bool bind_vs = true;
+    bool bind_ps = true;
+    const bool repeat = Repeats(is_indexed, bind_vs, bind_ps);
+    // Taken before anything is looked up: a write from another thread meanwhile must be seen by the next draw.
+    const auto images_before = texture_cache.Epoch();
+    GraphicsProgram* program = repeat ? last_draw.program : shaders.GetGraphics(regs, rect_tables);
 #ifdef __SWITCH__
-    if (detail) g_nx_prof.shd.fetch_add(NxTick() - t_shd, std::memory_order_relaxed);
+    if (detail) NxAdd(g_nx_prof.shd, NxTick() - t_shd);
+    if (repeat) {
+        NxAdd(g_nx_prof.repeats, 1);
+        if (!bind_ps) NxAdd(g_nx_prof.repeats_ps, 1);
+    }
 #endif
     if (!program) {
         return;
@@ -1380,14 +1442,14 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
 #ifdef __SWITCH__
     const u64 t_tgt = detail ? NxTick() : 0;
 #endif
-    if (!BindTargets(*program, targets)) {
+    if (!repeat && !BindTargets(*program, targets)) {
 #ifdef __SWITCH__
-        if (detail) g_nx_prof.tgt.fetch_add(NxTick() - t_tgt, std::memory_order_relaxed);
+        if (detail) NxAdd(g_nx_prof.tgt, NxTick() - t_tgt);
 #endif
         return;
     }
 #ifdef __SWITCH__
-    if (detail) g_nx_prof.tgt.fetch_add(NxTick() - t_tgt, std::memory_order_relaxed);
+    if (detail) NxAdd(g_nx_prof.tgt, NxTick() - t_tgt);
 #endif
     state.BindVertexArray(vertex_array);
     state.UseProgram(program->handle);
@@ -1406,15 +1468,17 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
 #ifdef __SWITCH__
     const u64 t_stg = detail ? NxTick() : 0;
 #endif
-    BindStage(vs_info, program->vs, program->vertex->glsl);
-    if (program->fragment) {
+    if (bind_vs) {
+        BindStage(vs_info, program->vs, program->vertex->glsl);
+    }
+    if (program->fragment && bind_ps) {
         if (trace_file) {
             trace_bind_stage = 'P';
         }
         BindStage(*program->fragment->info, program->fs, program->fragment->glsl);
     }
 #ifdef __SWITCH__
-    if (detail) g_nx_prof.stg.fetch_add(NxTick() - t_stg, std::memory_order_relaxed);
+    if (detail) NxAdd(g_nx_prof.stg, NxTick() - t_stg);
 #endif
     // Elements on OpenGL ES have no base vertex here, and gl_VertexID would not include it anyway.
     const u32 moved_vertices = gles && (is_indexed || quad_list || rect_list) ? vertex_offset : 0;
@@ -1426,7 +1490,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
         rect_tables ? PrepareIndexedRectangles(*program, index_offset, vertex_offset, instance_offset, rect_strips)
                     : BindVertexInputs(*program, instance_offset, moved_vertices, rect_list);
 #ifdef __SWITCH__
-    if (detail) g_nx_prof.vtx.fetch_add(NxTick() - t_vtx, std::memory_order_relaxed);
+    if (detail) NxAdd(g_nx_prof.vtx, NxTick() - t_vtx);
 #endif
     if (!prepared) {
         static bool logged_drop = false;
@@ -1497,7 +1561,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
 #endif
     CommitStreams();
 #ifdef __SWITCH__
-    if (detail) g_nx_prof.cmt.fetch_add(NxTick() - t_cmt, std::memory_order_relaxed);
+    if (detail) NxAdd(g_nx_prof.cmt, NxTick() - t_cmt);
     const u64 t_st = detail ? NxTick() : 0;
 #endif
 
@@ -1512,27 +1576,41 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
         UniformChanged(program->sent_base_instance, instance_offset)) {
         gl::Uniform1ui(program->base_instance, instance_offset);
     }
-    ClearTargets(targets);
-    bool scaled = false;
-    if (OdinResolution::enabled) {
-        const Image* primary = targets.depth;
-        for (const Image* color : targets.color) {
-            if (color) { primary = color; break; }
+    if (!repeat) {
+        ClearTargets(targets);
+        bool scaled = false;
+        if (OdinResolution::enabled) {
+            const Image* primary = targets.depth;
+            for (const Image* color : targets.color) {
+                if (color) { primary = color; break; }
+            }
+            scaled = primary && primary->odin720;
         }
-        scaled = primary && primary->odin720;
-    }
-    ApplyViewportScissor(*program, scaled);
-    ApplyDepthStencil();
-    ApplyRasterState();
-    ApplyBlend(*program, targets);
-    state.ClipDistances(program->vertex->glsl.clip_distances);
-    const bool restart = (regs.enable_primitive_restart & 1) != 0;
-    state.Enable(GlState::Cap::PrimitiveRestart, restart);
-    if (restart) {
-        state.PrimitiveRestartIndex(index16 ? 0xFFFFu : 0xFFFFFFFFu);
+        ApplyViewportScissor(*program, scaled);
+        ApplyDepthStencil();
+        ApplyRasterState();
+        ApplyBlend(*program, targets);
+        state.ClipDistances(program->vertex->glsl.clip_distances);
+        const bool restart = (regs.enable_primitive_restart & 1) != 0;
+        state.Enable(GlState::Cap::PrimitiveRestart, restart);
+        if (restart) {
+            state.PrimitiveRestartIndex(index16 ? 0xFFFFu : 0xFFFFFFFFu);
+        }
+        // Rectangle lists write their tables per draw, and a clearing draw clears again each time.
+        const auto& control = regs.depth_render_control;
+        last_draw = {
+            .valid = !rect_list && !control.depth_clear_enable && !control.stencil_clear_enable,
+            .indexed = is_indexed,
+            .program = program,
+            .draw_state = liverpool->generations.draw_state,
+            .vs_user_data = liverpool->generations.vs_user_data,
+            .ps_user_data = liverpool->generations.ps_user_data,
+            .ring_epoch = shader_ring.Epoch(),
+            .images = {texture_cache.Epoch().resolved, images_before.host_writes, images_before.frame},
+        };
     }
 #ifdef __SWITCH__
-    if (detail) g_nx_prof.st.fetch_add(NxTick() - t_st, std::memory_order_relaxed);
+    if (detail) NxAdd(g_nx_prof.st, NxTick() - t_st);
 #endif
 
     const GLsizei instances = GLsizei(regs.num_instances.NumInstances());
@@ -1561,7 +1639,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
         gl::DrawArraysInstanced(mode, GLint(vertex_offset), count, instances);
     }
 #ifdef __SWITCH__
-    if (detail) g_nx_prof.gl_draw.fetch_add(NxTick() - gl_t0, std::memory_order_relaxed);
+    if (detail) NxAdd(g_nx_prof.gl_draw, NxTick() - gl_t0);
 #endif
     if (++draws_reaching_gl == 1) {
 #ifdef __SWITCH__
@@ -1798,6 +1876,7 @@ Image* Rasterizer::ClearFilledImage(VAddr address, u64 size, u32 value) {
 }
 
 void Rasterizer::DispatchDirect() {
+    last_draw.valid = false;
 #ifdef __SWITCH__
     const u64 cs_t0 = NxTick();
     struct CsScope {
@@ -1850,6 +1929,7 @@ void Rasterizer::DispatchIndirect(VAddr, u32, u32) {
 }
 
 void Rasterizer::FillBuffer(VAddr address, u32 num_bytes, u32 value, bool is_gds) {
+    last_draw.valid = false;
     if (trace_file) {
         std::fprintf(trace_file, "OP: FillBuffer addr=%#llx bytes=%u val=0x%x gds=%d\n",
                      static_cast<unsigned long long>(address), num_bytes, value, is_gds ? 1 : 0);
@@ -1869,6 +1949,7 @@ void Rasterizer::FillBuffer(VAddr address, u32 num_bytes, u32 value, bool is_gds
 }
 
 void Rasterizer::CopyBuffer(VAddr dst, VAddr src, u32 num_bytes, bool dst_gds, bool src_gds) {
+    last_draw.valid = false;
     if (trace_file) {
         std::fprintf(trace_file, "OP: CopyBuffer dst=%#llx src=%#llx bytes=%u\n",
                      static_cast<unsigned long long>(dst), static_cast<unsigned long long>(src),
@@ -1917,6 +1998,7 @@ void Rasterizer::Finish() {
 }
 
 void Rasterizer::OnSubmit() {
+    last_draw.valid = false;
     ForgetStreamCopies();
 }
 
@@ -1961,6 +2043,7 @@ static void OdinCopyToLog(const char* path, size_t limit) {
 #endif
 
 void Rasterizer::OnFlip() {
+    last_draw.valid = false;
     if (trace_file) {
         std::fprintf(trace_file, "=== OnFlip (draws_traced=%u) ===\n", trace_draw_idx);
     }
@@ -2044,6 +2127,7 @@ void Rasterizer::EndDrawTrace(const char* shaders_path) {
 }
 
 void Rasterizer::ResetState() {
+    last_draw.valid = false;
     using Cap = GlState::Cap;
     state.BindFramebuffer(0);
     for (const Cap cap : {Cap::ScissorTest, Cap::DepthTest, Cap::StencilTest, Cap::CullFace,

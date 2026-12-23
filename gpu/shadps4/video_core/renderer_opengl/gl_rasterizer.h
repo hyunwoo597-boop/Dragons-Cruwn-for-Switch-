@@ -49,12 +49,18 @@ struct NxProfTicks {
     std::atomic<u64> cs_count{}; // dispatches
     std::atomic<u64> present{};  // PrepareFrame + Show, swap included
     std::atomic<u64> draw_count{};
+    std::atomic<u64> repeats{};     // draws that kept the whole state of the draw before them
+    std::atomic<u64> repeats_ps{};  // ... and its textures and pixel constants too
 };
 inline NxProfTicks g_nx_prof;
 inline u64 NxTick() {
     u64 v;
     __asm__ volatile("mrs %0, cntpct_el0" : "=r"(v));
     return v;
+}
+/// For counters only the GPU thread writes: no exclusive load/store pair per draw.
+inline void NxAdd(std::atomic<u64>& counter, u64 amount) {
+    counter.store(counter.load(std::memory_order_relaxed) + amount, std::memory_order_relaxed);
 }
 struct NxProfScope {
     std::atomic<u64>& bucket;
@@ -151,6 +157,21 @@ private:
         Image* depth{};
     };
 
+    /// The state the previous draw left bound (see Repeats).
+    struct LastDraw {
+        bool valid{};
+        bool indexed{};
+        GraphicsProgram* program{};
+        u64 draw_state{};
+        u64 vs_user_data{};
+        u64 ps_user_data{};
+        u64 ring_epoch{};
+        TextureCache::BindEpoch images{};
+    };
+    LastDraw last_draw{};
+    /// True when only user data (vertex pointers, constants) can differ from the previous draw: program, targets
+    /// and fixed state stay as they are. The flags name the stages whose bindings must be made again.
+    bool Repeats(bool is_indexed, bool& bind_vs, bool& bind_ps);
     bool FilterDraw();
     void EliminateFastClear();
     void Resolve();

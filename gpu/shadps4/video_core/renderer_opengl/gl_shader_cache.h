@@ -69,6 +69,8 @@ public:
 
     /// Null when the draw needs something this backend cannot do yet (logged once per cause).
     GraphicsProgram* GetGraphics(const AmdGpu::Regs& regs, bool rect_tables);
+    /// New user data for a stage of the program in use; false when it needs another permutation.
+    static bool ResyncStage(StageModule& module, const AmdGpu::ShaderProgram& program);
     /// Compute shaders are not run, but their resources identify known fill and clear passes.
     Shader::Info* GetCompute(const AmdGpu::ComputeProgram& program);
 
