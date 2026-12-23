@@ -1630,23 +1630,36 @@ bool IsEnabledChoice(std::span<const DcpOptions::Choice> choices, const std::str
 #include "dragon_menu.inl"
 #include "switch_leaderboard.inl"
 #include "multiplayer_room.inl"
+#include "odin_trophies.inl"
 
 // PS4NX: one earned trophy's name and grade (1 platinum .. 4 bronze). Dragon's Crown Pro uses its own Korean table;
 // another title (Odin Sphere ...) the names and grades of its own trophy file.
-struct LocalTrophy { std::string name; int grade = 0; };
+struct LocalTrophy { std::string name; int grade = 0; std::string detail; };
+bool OdinTitle() {
+    static const bool odin = [] {
+        const char* root = nx_platform_root();
+        return root && std::strcmp(root, "sdmc:/switch/ps4nx/CUSA03873") == 0;
+    }();
+    return odin;
+}
 LocalTrophy LocalTrophyInfo(int id) {
     if (!GenericTitle()) {
         const auto* entry = BoardTrophyById(id);
-        return entry ? LocalTrophy{entry->name, entry->grade} : LocalTrophy{};
+        return entry ? LocalTrophy{entry->name, entry->grade, {}} : LocalTrophy{};
+    }
+    if (OdinTitle() && id >= 0 && id < int(std::size(kOdinTrophies))) {
+        const auto& t = kOdinTrophies[id];
+        return {t.name, t.grade, t.detail};
     }
     char name[256] = "";
     int grade = 0;
     trophy_runtime_board_metadata(id, name, sizeof name, &grade);
     if (grade < 1 || grade > 4) grade = 4;
-    return {name[0] ? name : "트로피", grade};
+    return {name[0] ? name : "트로피", grade, {}};
 }
 unsigned LocalTrophyTotal() {
     if (!GenericTitle()) return kBoardTrophyCount;
+    if (OdinTitle()) return unsigned(std::size(kOdinTrophies));
     return std::max<unsigned>(trophy_runtime_board_total(), unsigned(local_trophies.size()));
 }
 
@@ -1710,7 +1723,21 @@ void DrawLocalTrophies(float em,float height) {
         draw->AddRect({x+1,y+1},{x+tilew-1,y+tileh-1},tint,em*.35f,0,1.4f);
         const float gradeSize=em*.78f, nameSizeMax=em*1.02f;
         const float gradeY=y+tileh-gradeSize-em*.20f;
-        const float nameY=gradeY-em*1.15f;
+        // What the trophy was earned for, centered under its name, at most two lines.
+        const float detailSize=em*.76f, detailLine=detailSize*1.16f;
+        std::vector<std::string> detail;
+        if(!entry->detail.empty()) {
+            const float room=tilew-em*.5f;
+            std::istringstream words(entry->detail);
+            for(std::string word;words>>word;) {
+                const std::string joined=detail.empty()?word:detail.back()+" "+word;
+                if(detail.empty()) detail.push_back(word);
+                else if(detail.size()>=2 || font->CalcTextSizeA(detailSize,FLT_MAX,0,joined.c_str()).x<=room) detail.back()=joined;
+                else detail.push_back(word);
+            }
+        }
+        const float detailY=gradeY-detailLine*detail.size()-(detail.empty()?0.f:em*.08f);
+        const float nameY=detailY-em*1.15f;
         const float side=std::max(1.f,std::min(tilew-em*.65f,nameY-y-em*.42f));
         const float ix=x+(tilew-side)*.5f, iy=y+em*.20f;
         if(auto* icon=BoardTrophyIcon(id)) {
@@ -1730,6 +1757,10 @@ void DrawLocalTrophies(float em,float height) {
         while(nameSize>em*.65f && font->CalcTextSizeA(nameSize,FLT_MAX,0,entry->name.c_str()).x>avail) nameSize-=em*.04f;
         const float nameWidth=font->CalcTextSizeA(nameSize,FLT_MAX,0,entry->name.c_str()).x;
         const ImVec4 clip(x+em*.14f,nameY,x+tilew-em*.14f,gradeY);
+        for(size_t l=0;l<detail.size();++l) {
+            const float lw=font->CalcTextSizeA(detailSize,FLT_MAX,0,detail[l].c_str()).x;
+            draw->AddText(font,detailSize,{x+(tilew-lw)*.5f,detailY+detailLine*l},IM_COL32(200,192,178,255),detail[l].c_str(),nullptr,0,&clip);
+        }
         draw->AddText(font,nameSize,{x+(tilew-nameWidth)*.5f,nameY},kMenuIvory,entry->name.c_str(),nullptr,0,&clip);
         const float gradeWidth=font->CalcTextSizeA(gradeSize,FLT_MAX,0,grades[entry->grade]).x;
         draw->AddText(font,gradeSize,{x+(tilew-gradeWidth)*.5f,gradeY},tint,grades[entry->grade]);

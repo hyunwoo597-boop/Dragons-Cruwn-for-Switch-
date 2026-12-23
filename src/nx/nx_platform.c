@@ -330,8 +330,7 @@ void nx_platform_thread_setup(const char *name, int ps4_prio) {
              * take core 0 when it blocks. MAIN_PRIO=0 (or ODIN_MAIN_PRIO=0) in nx.ini gives it 59 again. */
             const char *main_prio = getenv("DCP_MAIN_PRIO");
             const char *odin_prio = getenv("DCP_ODIN_MAIN_PRIO");
-            /* Off by default: on Odin Sphere (build 69) it made the game stutter. MAIN_PRIO=1 turns it on. */
-            const int raise = is_main && ((main_prio && main_prio[0] == '1') || (odin_prio && odin_prio[0] == '1'));
+            const int raise = is_main && !(main_prio && main_prio[0] == '0') && !(odin_prio && odin_prio[0] == '0');
             rc_prio = svcSetThreadPriority(CUR_THREAD_HANDLE, raise ? 58 : 59);
             if (raise) mode = "main58";
         }
