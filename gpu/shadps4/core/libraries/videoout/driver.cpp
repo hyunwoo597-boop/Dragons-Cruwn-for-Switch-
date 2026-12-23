@@ -795,15 +795,15 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
 #ifdef __SWITCH__
     DcpFramePacing::FrameLimiter odin_cap{0, std::chrono::steady_clock::now()};
     int odin_cap_fps = 0;
-    // Odin Sphere: a frame that misses a vblank waited for the next one, so 35 ms of work showed as 50 ms
-    // (fps stuck at exactly 30 or 20). Flips are taken as soon as they arrive instead, never closer than one
-    // vblank period apart, so the game still never runs above 60. ODIN_FLIP_NOW=0 in nx.ini turns it off.
-    const bool odin_flip_now = [] {
-        const char* root = nx_platform_root();
-        if (!root || std::strcmp(root, "sdmc:/switch/ps4nx/CUSA03873") != 0) return false;
-        const char* v = std::getenv("DCP_ODIN_FLIP_NOW");
-        const bool on = !(v && v[0] == '0');
-        nx_platform_trace("Odin: flips %s\n", on ? "taken as soon as ready" : "on vblank");
+    // Every title (first measured on Odin Sphere): a frame that misses a vblank waited for the next one, so
+    // 35 ms of work showed as 50 ms (fps stuck at exactly 30 or 20). Flips are taken as soon as they arrive
+    // instead, never closer than one vblank period apart, so a game never runs above 60. Not with a frame rate
+    // above 60 (the repeat cadence paces those). FLIP_NOW=0 (or ODIN_FLIP_NOW=0) in nx.ini turns it off.
+    const bool odin_flip_now = [&] {
+        const char* v = std::getenv("DCP_FLIP_NOW");
+        const char* odin = std::getenv("DCP_ODIN_FLIP_NOW");
+        const bool on = !limiter.Enabled() && !(v && v[0] == '0') && !(odin && odin[0] == '0');
+        nx_platform_trace("VideoOut: flips %s\n", on ? "taken as soon as ready" : "on vblank");
         return on;
     }();
     auto last_flip = std::chrono::steady_clock::now();

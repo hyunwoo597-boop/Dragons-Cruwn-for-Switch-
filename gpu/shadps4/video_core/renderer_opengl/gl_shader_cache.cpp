@@ -425,10 +425,11 @@ std::string ProgramCachePath(u64 key) {
 }
 bool ProgramCacheUsable() {
     static const bool usable = [] {
-        if (!OdinPerf::Odin() || !gl::GetProgramBinary || !gl::ProgramBinary) return false;
+        // Every title: a program built once loads from the SD card next time.
+        if (!gl::GetProgramBinary || !gl::ProgramBinary) return false;
         GLint formats = 0;
         gl::GetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &formats);
-        nx_platform_trace("Odin: program cache %s (%d binary formats)\n", formats > 0 ? "on" : "unavailable",
+        nx_platform_trace("OpenGL: program cache %s (%d binary formats)\n", formats > 0 ? "on" : "unavailable",
                           formats);
         return formats > 0;
     }();
