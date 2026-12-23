@@ -844,7 +844,12 @@ static ABI int32_t pad_vibration(int32_t handle, const uint8_t *param) {
 }
 void runtime_pad_rumble_changed(void) {
     log_rumble(" (Options menu)");
-    if (dcpgpu_controller_rumble()) return;
+    if (dcpgpu_controller_rumble()) {
+#ifdef __SWITCH__
+        nx_rumble_test();
+#endif
+        return;
+    }
     pthread_mutex_lock(&lock);
 #ifdef __SWITCH__
     for (int i=0;i<MAX_PADS;++i) nx_rumble(i,0,0);
