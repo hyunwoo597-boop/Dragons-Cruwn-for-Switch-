@@ -467,8 +467,12 @@ Liverpool::Task Liverpool::ProcessCeUpdate(std::span<const u32> ccb) {
                 rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonConstRam);
             }
             const auto* dump_const = reinterpret_cast<const PM4DumpConstRam*>(header);
-            memcpy(dump_const->Address<void*>(),
-                   cblock.constants_heap.data() + dump_const->Offset(), dump_const->Size());
+            auto* const target = dump_const->Address<void*>();
+            const auto* const source = cblock.constants_heap.data() + dump_const->Offset();
+            if (std::memcmp(target, source, dump_const->Size()) != 0) {
+                memcpy(target, source, dump_const->Size());
+                NoteMemoryWrite(reinterpret_cast<VAddr>(target), dump_const->Size());
+            }
             break;
         }
         case PM4ItOpcode::IncrementCeCounter: {
@@ -666,11 +670,31 @@ bool OnlyRegistersOrDraw(const PM4Header* header) {
     case PM4ItOpcode::PfpSyncMe:
     case PM4ItOpcode::IncrementDeCounter:
         return true;
+    case PM4ItOpcode::WaitOnCeCounter:
+        // Sent before every draw. It lets the constant engine run, whose writes are followed on their own
+        // (NoteMemoryWrite).
+        return true;
     default:
         return false;
     }
 }
 } // namespace
+
+void Liverpool::NoteMemoryWrite(VAddr address, u64 size) {
+    const VAddr end = address + size;
+    if (num_written_ranges != 0) {
+        auto& last = written_ranges[num_written_ranges - 1];
+        if (address >= last.begin && address <= last.end) {
+            last.end = std::max(last.end, end);
+            return;
+        }
+    }
+    if (num_written_ranges == written_ranges.size()) {
+        written_overflow = true;
+        return;
+    }
+    written_ranges[num_written_ranges++] = {address, end};
+}
 
 void Liverpool::ApplyTrackedRegisterPacket(const PM4Header* header) {
     const PM4ItOpcode opcode = header->type3.opcode;

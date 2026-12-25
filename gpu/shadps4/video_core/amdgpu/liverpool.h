@@ -104,6 +104,31 @@ struct Liverpool {
         return -1;
     }
     void NoteChangedRegister(u32 word, u32 before);
+    /// Guest memory the constant engine gave a new content since SettleMemory. It writes descriptor tables and
+    /// constants between draws, nearly always to fresh addresses, but the same address can come around again.
+    struct WrittenRange {
+        VAddr begin;
+        VAddr end;
+    };
+    std::array<WrittenRange, 16> written_ranges;
+    u32 num_written_ranges{};
+    bool written_overflow{};
+    void NoteMemoryWrite(VAddr address, u64 size);
+    void SettleMemory() {
+        num_written_ranges = 0;
+        written_overflow = false;
+    }
+    bool AnyMemoryWritten() const {
+        return num_written_ranges != 0 || written_overflow;
+    }
+    bool MemoryWritten(VAddr address, u64 size) const {
+        for (u32 i = 0; i < num_written_ranges; ++i) {
+            if (address < written_ranges[i].end && written_ranges[i].begin < address + size) {
+                return true;
+            }
+        }
+        return written_overflow;
+    }
     void NoteStatePacket(u32 opcode) {
         ++generations.draw_state;
         generations.last_packet = opcode;

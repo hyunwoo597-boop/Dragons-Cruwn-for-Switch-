@@ -1420,6 +1420,17 @@ void TextureCache::NextFrame() {
                               (unsigned long long)((rn[0] - rl[0]) / 600), (unsigned long long)((rn[1] - rl[1]) / 600));
             prev_draws = dn[0];
             for (int i = 0; i < 2; ++i) rl[i] = rn[i];
+            static u64 bl[7]{};
+            const u64 bn[7] = {g_nx_prof.stg.load(), g_nx_prof.stg_vs.load(), g_nx_prof.buffers.load(),
+                               g_nx_prof.buffers_kept.load(), g_nx_prof.buffer_bytes.load(), g_nx_prof.textures.load(),
+                               g_nx_prof.textures_kept.load()};
+            const auto per_frame = [&](int i) { return (unsigned long long)((bn[i] - bl[i]) / 600); };
+            const double vs_ms = double(bn[1] - bl[1]) / 19200.0 / 600.0;
+            nx_platform_trace("ProfBind: vs=%.2f ps=%.2f ms, constant buffers=%llu kept=%llu read=%llu KB, textures "
+                              "looked up=%llu kept=%llu (per frame)\n",
+                              vs_ms, double(bn[0] - bl[0]) / 19200.0 / 600.0 - vs_ms, per_frame(2), per_frame(3),
+                              per_frame(4) / 1024, per_frame(5), per_frame(6));
+            for (int i = 0; i < 7; ++i) bl[i] = bn[i];
             nx_platform_trace("Shaders: built=%u (%.0f ms, worst %.0f ms) from SD cache=%u\n", OdinPerf::programs_built,
                               OdinPerf::program_build_ms, OdinPerf::program_worst_ms, OdinPerf::programs_loaded);
             OdinPerf::programs_built = OdinPerf::programs_loaded = 0;

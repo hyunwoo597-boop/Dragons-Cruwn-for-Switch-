@@ -51,6 +51,12 @@ struct NxProfTicks {
     std::atomic<u64> draw_count{};
     std::atomic<u64> repeats{};     // draws that kept the whole state of the draw before them
     std::atomic<u64> repeats_ps{};  // ... and its textures and pixel constants too
+    std::atomic<u64> stg_vs{};      // the vertex stage's share of stg
+    std::atomic<u64> buffers{};     // constant buffers looked at, kept without reading them, bytes read
+    std::atomic<u64> buffers_kept{};
+    std::atomic<u64> buffer_bytes{};
+    std::atomic<u64> textures{};    // textures looked up, and kept
+    std::atomic<u64> textures_kept{};
 };
 inline NxProfTicks g_nx_prof;
 inline u64 NxTick() {
@@ -174,6 +180,9 @@ private:
     std::vector<u32> bound_ps;
     std::vector<u32> wanted_ps;
     static void DescribeBindings(const Shader::Info& info, std::vector<u32>& out);
+    /// Whether the constant engine rewrote the tables a stage's descriptors came from, or its constant buffers.
+    bool TablesRewritten(const Shader::Info& info) const;
+    bool BuffersRewritten(const Shader::Info& info) const;
     /// Why draws did not repeat (ProfRepeat lines).
     struct RepeatMisses {
         u64 first{}, packet{}, registers{}, images{}, ring{}, vs{}, ps{}, other{};
@@ -213,7 +222,9 @@ private:
     bool AttachImage(GLenum attachment, const Image& image);
     void ClearTargets(const AttachedTargets& targets);
     void BindStage(const Shader::Info& info, StageLocations& locations,
-                   const Shader::Backend::GLSL::Stage& glsl);
+                   const Shader::Backend::GLSL::Stage& glsl, bool keep_buffers, bool keep_textures);
+    /// Set by BindTexture: a real image was bound, not the stand-in for a missing one.
+    bool texture_found{};
     u32 BindTexture(const Shader::Info& info, const Shader::Backend::GLSL::CombinedSampler& combined,
                      GLuint unit);
     GLuint SamplerFor(AmdGpu::Sampler sharp, bool shadow, bool is_depth, bool nearest_only);

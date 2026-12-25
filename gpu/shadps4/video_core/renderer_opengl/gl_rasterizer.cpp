@@ -649,6 +649,7 @@ u32 Rasterizer::BindTexture(const Shader::Info& info,
             vk::Format::eUndefined) {
         image = texture_cache.FindTexture(sharp, desc);
     }
+    texture_found = image != nullptr;
     if (!image) {
         const GLenum target = ImageTarget(sharp.GetViewType(desc.is_array));
         state.BindTexture(unit, target, target == GL_TEXTURE_2D ? black_texture : 0);
@@ -702,7 +703,8 @@ u32 Rasterizer::BindTexture(const Shader::Info& info,
 }
 
 void Rasterizer::BindStage(const Shader::Info& info, StageLocations& locations,
-                           const Shader::Backend::GLSL::Stage& glsl) {
+                           const Shader::Backend::GLSL::Stage& glsl, bool keep_buffers,
+                           bool keep_textures) {
     if (locations.user_data >= 0) {
         std::array<u32, Shader::NUM_USER_DATA_REGS> user_data{};
         const auto registers = info.UserData();
@@ -725,6 +727,9 @@ void Rasterizer::BindStage(const Shader::Info& info, StageLocations& locations,
         if (!fast_table) table = {};
         else if (info.buffers.empty()) table[0] = {};
         const auto& regs = liverpool->regs;
+        if (locations.bound_buffers.size() != info.buffers.size()) {
+            locations.bound_buffers.assign(info.buffers.size(), {});
+        }
         for (u32 i = 0; i < info.buffers.size(); ++i) {
             const auto& desc = info.buffers[i];
             u32 offset = StreamRing::NoOffset;
@@ -732,9 +737,31 @@ void Rasterizer::BindStage(const Shader::Info& info, StageLocations& locations,
             switch (desc.buffer_type) {
             case Shader::BufferType::Guest: {
                 const auto sharp = desc.GetSharp(info);
-                if (sharp.base_address != 0 && sharp.GetSize() != 0) {
-                    size = u32(memory->ClampRangeSize(sharp.base_address, sharp.GetSize()));
-                    offset = shader_ring.PushGuest(sharp.base_address, size, DwordAlignment);
+                auto& bound = locations.bound_buffers[i];
+                const VAddr address = sharp.base_address;
+                const u64 guest_size = sharp.GetSize();
+#ifdef __SWITCH__
+                NxAdd(g_nx_prof.buffers, 1);
+#endif
+                // The same memory as for the draw before, and nothing wrote to it since: the copy in the ring stands.
+                if (keep_buffers && address != 0 && bound.address == address && bound.size == guest_size &&
+                    locations.sent_buffers && !liverpool->MemoryWritten(address, guest_size)) {
+                    table[i] = (*locations.sent_buffers)[i];
+#ifdef __SWITCH__
+                    NxAdd(g_nx_prof.buffers_kept, 1);
+#endif
+                    continue;
+                }
+                bound = {};
+                if (address != 0 && guest_size != 0) {
+                    size = u32(memory->ClampRangeSize(address, guest_size));
+                    offset = shader_ring.PushGuest(address, size, DwordAlignment);
+#ifdef __SWITCH__
+                    NxAdd(g_nx_prof.buffer_bytes, size);
+#endif
+                    if (offset != StreamRing::NoOffset) {
+                        bound = {address, guest_size};
+                    }
                 }
                 break;
             }
@@ -793,8 +820,64 @@ void Rasterizer::BindStage(const Shader::Info& info, StageLocations& locations,
         }
         if (changed) gl::Uniform2uiv(locations.buffers, GLsizei(used), table[0].data());
     }
-    for (u32 i = 0; i < glsl.samplers.size(); ++i) {
+    const u32 num_textures = u32(glsl.samplers.size());
+    auto& bound_textures = locations.bound_textures;
+    if (bound_textures.size() != num_textures) {
+        bound_textures.assign(num_textures, {});
+        keep_textures = false;
+    }
+    // Which units still hold what this draw wants. A texture has one set of view parameters, so a unit is only left
+    // alone while no other unit of the stage gets the same image anew.
+    u64 kept = 0;
+    const bool comparable = num_textures != 0 && num_textures <= 64;
+    if (comparable) {
+        for (u32 i = 0; i < num_textures; ++i) {
+            const auto& combined = glsl.samplers[i];
+            StageLocations::BoundTexture wanted;
+            std::memset(static_cast<void*>(&wanted), 0, sizeof(wanted));
+            wanted.image = info.images[combined.image].GetSharp(info);
+            if (combined.sampler != Shader::Backend::GLSL::NoSampler) {
+                wanted.sampler = info.samplers[combined.sampler].GetSharp(info);
+            }
+            auto& bound = bound_textures[i];
+            if (keep_textures && bound.known &&
+                std::memcmp(&bound.image, &wanted.image, sizeof(wanted.image)) == 0 &&
+                std::memcmp(&bound.sampler, &wanted.sampler, sizeof(wanted.sampler)) == 0) {
+                kept |= 1ull << i;
+            } else {
+                bound = wanted; // known once it is bound
+            }
+        }
+        for (u32 i = 0; kept != 0 && i < num_textures; ++i) {
+            if (kept >> i & 1) continue;
+            for (u32 k = 0; k < num_textures; ++k) {
+                if ((kept >> k & 1) && bound_textures[k].image.Address() == bound_textures[i].image.Address()) {
+                    kept = 0;
+                    break;
+                }
+            }
+        }
+    }
+    const auto images_before = texture_cache.Epoch();
+    for (u32 i = 0; i < num_textures; ++i) {
+        if (kept >> (i & 63) & 1) {
+#ifdef __SWITCH__
+            NxAdd(g_nx_prof.textures_kept, 1);
+#endif
+            continue;
+        }
+#ifdef __SWITCH__
+        NxAdd(g_nx_prof.textures, 1);
+#endif
         const u32 shift = BindTexture(info, glsl.samplers[i], locations.sampler_units[i]);
+        if (comparable) {
+            bound_textures[i].known = texture_found;
+        }
+        if (kept != 0 && texture_cache.Epoch() != images_before) {
+            kept = 0; // images were replaced meanwhile: look every one of them up
+            i = u32(-1);
+            continue;
+        }
         if (i < locations.sampler_shifts.size() && locations.sampler_shifts[i] >= 0 &&
             locations.sent_shifts[i] != shift) {
             gl::Uniform1i(locations.sampler_shifts[i], GLint(shift));
@@ -1392,6 +1475,37 @@ void Rasterizer::DescribeBindings(const Shader::Info& info, std::vector<u32>& ou
     }
 }
 
+bool Rasterizer::TablesRewritten(const Shader::Info& info) const {
+#ifndef ARCH_X86_64
+    if (info.srt_info.ops.empty()) {
+        return false; // everything comes from the registers
+    }
+#endif
+    if (!info.srt_reads.complete) {
+        return true;
+    }
+    for (u32 i = 0; i < info.srt_reads.count; ++i) {
+        const auto& range = info.srt_reads.ranges[i];
+        if (liverpool->MemoryWritten(range.begin, range.end - range.begin)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Rasterizer::BuffersRewritten(const Shader::Info& info) const {
+    for (const auto& desc : info.buffers) {
+        if (desc.buffer_type != Shader::BufferType::Guest) {
+            continue;
+        }
+        const auto sharp = desc.GetSharp(info);
+        if (liverpool->MemoryWritten(sharp.base_address, sharp.GetSize())) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void Rasterizer::ReportMisses() {
 #ifdef __SWITCH__
     const auto top = [](const auto& next) {
@@ -1472,7 +1586,8 @@ bool Rasterizer::Repeats(bool is_indexed, bool& bind_vs, bool& bind_ps) {
         return false;
     }
     auto& program = *last_draw.program;
-    bind_vs = now.vs_user_data != last_draw.vs_user_data;
+    const bool rewritten = liverpool->AnyMemoryWritten();
+    bind_vs = now.vs_user_data != last_draw.vs_user_data || rewritten;
     if (bind_vs) {
         ShaderCache::ResyncStage(*program.vertex, liverpool->regs.vs_program);
         if (!ShaderCache::StillMatches(*program.vertex)) {
@@ -1480,7 +1595,8 @@ bool Rasterizer::Repeats(bool is_indexed, bool& bind_vs, bool& bind_ps) {
             return false;
         }
     }
-    bind_ps = program.fragment && now.ps_user_data != last_draw.ps_user_data;
+    bind_ps = program.fragment && (now.ps_user_data != last_draw.ps_user_data ||
+                                   (rewritten && TablesRewritten(*program.fragment->info)));
     if (bind_ps) {
         ShaderCache::ResyncStage(*program.fragment, liverpool->regs.ps_program);
         DescribeBindings(*program.fragment->info, wanted_ps);
@@ -1493,6 +1609,7 @@ bool Rasterizer::Repeats(bool is_indexed, bool& bind_vs, bool& bind_ps) {
             bound_ps.swap(wanted_ps);
         }
     }
+    bind_ps |= program.fragment && rewritten && BuffersRewritten(*program.fragment->info);
     liverpool->SettleRegisters();
     // A texture both stages sample has one set of view parameters: the pixel stage sets them last.
     bind_ps |= program.fragment && bind_vs && !program.vertex->glsl.samplers.empty();
@@ -1579,14 +1696,19 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
     const u64 t_stg = detail ? NxTick() : 0;
 #endif
     if (bind_vs) {
-        BindStage(vs_info, program->vs, program->vertex->glsl);
+        BindStage(vs_info, program->vs, program->vertex->glsl, repeat, repeat);
     }
+#ifdef __SWITCH__
+    if (detail) NxAdd(g_nx_prof.stg_vs, NxTick() - t_stg);
+#endif
     if (program->fragment && bind_ps) {
         if (trace_file) {
             trace_bind_stage = 'P';
         }
-        BindStage(*program->fragment->info, program->fs, program->fragment->glsl);
+        BindStage(*program->fragment->info, program->fs, program->fragment->glsl, repeat,
+                  repeat && !(bind_vs && !program->vertex->glsl.samplers.empty()));
     }
+    liverpool->SettleMemory();
 #ifdef __SWITCH__
     if (detail) NxAdd(g_nx_prof.stg, NxTick() - t_stg);
 #endif

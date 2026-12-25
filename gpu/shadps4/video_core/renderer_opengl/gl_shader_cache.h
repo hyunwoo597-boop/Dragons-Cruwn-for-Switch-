@@ -37,6 +37,19 @@ struct StageLocations {
     std::vector<u8> sent_shifts;
     std::optional<std::array<u32, Shader::NUM_USER_DATA_REGS>> sent_user_data;
     std::optional<std::array<std::array<u32, 2>, Shader::NUM_BUFFERS>> sent_buffers;
+    /// Guest buffers behind sent_buffers and the descriptors behind the texture units, as the last bind of this stage
+    /// left them. Only good for a draw that repeats the state of the one before it.
+    struct BoundBuffer {
+        VAddr address{};
+        u64 size{};
+    };
+    struct BoundTexture {
+        AmdGpu::Image image;
+        AmdGpu::Sampler sampler;
+        bool known{};
+    };
+    std::vector<BoundBuffer> bound_buffers;
+    std::vector<BoundTexture> bound_textures;
 };
 
 struct GraphicsProgram {
