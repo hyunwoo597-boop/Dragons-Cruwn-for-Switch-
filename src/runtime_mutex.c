@@ -13,6 +13,7 @@
 #include <string.h>
 #include <pthread.h>
 #include <errno.h>
+#include <sched.h>
 #include <time.h>
 typedef struct { int type; } GuestAttr;
 typedef struct { pthread_mutex_t native; } GuestMutex;
@@ -213,25 +214,44 @@ static ABI int32_t cond_destroy(GuestCond **cond) {
     }
     return 0;
 }
+/* A cancelled waiter has to leave pthread_cond_wait: wake it with the mutex held, so it is already
+ * waiting rather than still on its way in. Retired conditions and mutexes stay valid for the call. */
+#define WAKE_ATTEMPTS 64
+static void cond_wake(void *cond, void *mutex) {
+    GuestCond *c = cond;
+    GuestMutex *m = mutex;
+    for (int attempt = 0; attempt < WAKE_ATTEMPTS; ++attempt) {
+        if (!pthread_mutex_trylock(&m->native)) {
+            pthread_cond_broadcast(&c->native);
+            pthread_mutex_unlock(&m->native);
+            return;
+        }
+        sched_yield();
+    }
+    pthread_cond_broadcast(&c->native);
+}
+static int cond_block(GuestCond *c, GuestMutex *m, const struct timespec *end) {
+    runtime_thread_wait_begin("condition wait", cond_wake, c, m);
+    NXW_BEGIN();
+    int e = end ? pthread_cond_timedwait(&c->native, &m->native, end) : pthread_cond_wait(&c->native, &m->native);
+    NXW_END(NXW_COND);
+    runtime_thread_wait_end();
+    runtime_thread_test_cancel("condition wait");
+    return e;
+}
 static ABI int32_t cond_wait(GuestCond **cond, GuestMutex **mutex) {
     int32_t e = ensure_cond(cond);
     if (e) return e;
     if (!mutex || (uintptr_t)*mutex < 3) return orbis_error(EINVAL);
     if (!ODIN_FAST) ++waits;
-    NXW_BEGIN();
-    const int r = pthread_cond_wait(&(*cond)->native, &(*mutex)->native);
-    NXW_END(NXW_COND);
-    return orbis_error(r);
+    return orbis_error(cond_block(*cond, *mutex, NULL));
 }
 static int32_t cond_wait_until(GuestCond **cond, GuestMutex **mutex, const struct timespec *end) {
     int32_t e = ensure_cond(cond);
     if (e) return e;
     if (!mutex || (uintptr_t)*mutex < 3 || !end) return orbis_error(EINVAL);
     if (!ODIN_FAST) ++waits;
-    NXW_BEGIN();
-    const int r = pthread_cond_timedwait(&(*cond)->native, &(*mutex)->native, end);
-    NXW_END(NXW_COND);
-    return timed_error(r);
+    return timed_error(cond_block(*cond, *mutex, end));
 }
 static ABI int32_t cond_timedwait(GuestCond **cond, GuestMutex **mutex, uint32_t usec) {
     struct timespec end;
