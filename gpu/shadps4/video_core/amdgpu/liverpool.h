@@ -77,8 +77,37 @@ struct Liverpool {
         u64 draw_state{1};
         u64 vs_user_data{1};
         u64 ps_user_data{1};
+        u32 last_packet{}; ///< opcode of the last packet that moved draw_state (diagnostics)
     };
     StateGenerations generations;
+    /// Registers with a new value since SettleRegisters, and what they held then. The game sets a default state and
+    /// then the real one before many draws: what counts is whether they differ at the draw.
+    struct ChangedRegister {
+        u32 word;
+        u32 before;
+    };
+    std::array<ChangedRegister, 96> changed_registers;
+    u32 num_changed_registers{};
+    std::vector<u32> register_epochs = std::vector<u32>(Regs::NumRegs); ///< settled_epoch: already in the list
+    u32 settled_epoch{1};
+    void SettleRegisters() {
+        num_changed_registers = 0;
+        ++settled_epoch;
+    }
+    /// The first register that differs from its settled value, or -1.
+    s32 FirstDifferentRegister() const {
+        for (u32 i = 0; i < num_changed_registers; ++i) {
+            if (regs.reg_array[changed_registers[i].word] != changed_registers[i].before) {
+                return s32(changed_registers[i].word);
+            }
+        }
+        return -1;
+    }
+    void NoteChangedRegister(u32 word, u32 before);
+    void NoteStatePacket(u32 opcode) {
+        ++generations.draw_state;
+        generations.last_packet = opcode;
+    }
     void ApplyTrackedRegisterPacket(const PM4Header* header);
     /// dcp: fence writes handed to the draw recording thread and not yet done there: a
     /// WaitRegMem on one of them is met in stream order without waiting for that thread.

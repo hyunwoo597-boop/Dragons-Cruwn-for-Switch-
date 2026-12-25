@@ -818,9 +818,11 @@ void nx_platform_init(void) {
         setenv("MESA_SHADER_CACHE_DIR", nx_path(d, sizeof d, "cache"), 0);
     }
     load_ini();
-    const char *perf = getenv("DCP_ODIN_PERF");
+    /* ODIN_PERF=0 from the FIX04 comparison test stayed in people's nx.ini and kept every Odin speed-up off
+     * (12 ms instead of 8 ms of draw work in the same fights): that key is no longer read. For a comparison: ODIN_BASELINE=1. */
+    const char *baseline = getenv("DCP_ODIN_BASELINE");
     nx_odin_fast = !strcmp(nx_platform_root(), "sdmc:/switch/ps4nx/CUSA03873") &&
-                   (!perf || strcmp(perf, "0"));
+                   !(baseline && !strcmp(baseline, "1"));
     odin_init_workers(nx_platform_root(), getenv("DCP_NX_SCHED"), getenv("DCP_ODIN_WORKERS"));
     if (!strcmp(nx_platform_root(), "sdmc:/switch/ps4nx/CUSA03873")) {
         /* Off: the game counts time in frames, so a 50 fps cap slowed it and put voices ahead of the subtitles.

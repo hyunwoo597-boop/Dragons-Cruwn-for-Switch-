@@ -639,8 +639,15 @@ void Liverpool::ApplyGraphicsRegisterPacket(Regs& regs, const PM4Header* header,
 
 namespace {
 /// Packets that change nothing a draw depends on besides the registers ApplyTrackedRegisterPacket compares.
-bool OnlyRegistersOrDraw(PM4ItOpcode opcode) {
-    switch (opcode) {
+bool OnlyRegistersOrDraw(const PM4Header* header) {
+    switch (header->type3.opcode.Value()) {
+    case PM4ItOpcode::DmaData:
+        // A prefetch of shader code, which the game sends before every draw; nothing is done for it.
+        return reinterpret_cast<const PM4DmaData*>(header)->dst_addr_lo == 0x3022C;
+    case PM4ItOpcode::EventWrite:
+        // Cache flushes do nothing here either; an occlusion result is written to memory.
+        return reinterpret_cast<const PM4CmdEventWrite*>(header)->event_index.Value() != EventIndex::ZpassDone;
+    case PM4ItOpcode::AcquireMem:
     case PM4ItOpcode::Nop:
     case PM4ItOpcode::ContextControl:
     case PM4ItOpcode::SetConfigReg:
@@ -686,8 +693,8 @@ void Liverpool::ApplyTrackedRegisterPacket(const PM4Header* header) {
     default: {
         const u32 index_type = regs.index_buffer_type.raw;
         ApplyGraphicsRegisterPacket(regs, header, gfx_reg_checksum);
-        if (!OnlyRegistersOrDraw(opcode) || regs.index_buffer_type.raw != index_type) {
-            ++generations.draw_state;
+        if (!OnlyRegistersOrDraw(header) || regs.index_buffer_type.raw != index_type) {
+            NoteStatePacket(u32(opcode));
         }
         return;
     }
@@ -704,7 +711,6 @@ void Liverpool::ApplyTrackedRegisterPacket(const PM4Header* header) {
     if (std::memcmp(target, payload, words * sizeof(u32)) == 0) {
         return;
     }
-    std::memcpy(target, payload, words * sizeof(u32));
     const auto inside = [&](const UserData& data) {
         return target >= data.data() && target + words <= data.data() + data.size();
     };
@@ -713,8 +719,25 @@ void Liverpool::ApplyTrackedRegisterPacket(const PM4Header* header) {
     } else if (inside(regs.ps_program.user_data)) {
         ++generations.ps_user_data;
     } else {
-        ++generations.draw_state;
+        for (u32 i = 0; i < words; ++i) {
+            if (target[i] != payload[i]) {
+                NoteChangedRegister(base + offset + i, target[i]);
+            }
+        }
     }
+    std::memcpy(target, payload, words * sizeof(u32));
+}
+
+void Liverpool::NoteChangedRegister(u32 word, u32 before) {
+    if (register_epochs[word] == settled_epoch) {
+        return; // the value it was settled with is kept
+    }
+    register_epochs[word] = settled_epoch;
+    if (num_changed_registers == changed_registers.size()) {
+        NoteStatePacket(0xFFFF); // too many to follow
+        return;
+    }
+    changed_registers[num_changed_registers++] = {word, before};
 }
 
 // dcp: DCP_DCB_STATS=1 — structure of graphics command buffers (read-only scan, printed every
