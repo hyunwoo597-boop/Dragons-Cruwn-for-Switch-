@@ -169,6 +169,19 @@ private:
         TextureCache::BindEpoch images{};
     };
     LastDraw last_draw{};
+    /// What the pixel stage of the last draw had bound: descriptors and constants themselves, since the game puts them
+    /// at a new address for every draw. Empty when a stage uses something that cannot be compared this way.
+    std::vector<u32> bound_ps;
+    std::vector<u32> wanted_ps;
+    static void DescribeBindings(const Shader::Info& info, std::vector<u32>& out);
+    /// Why draws did not repeat (ProfRepeat lines).
+    struct RepeatMisses {
+        u64 first{}, packet{}, registers{}, images{}, ring{}, vs{}, ps{}, other{};
+        std::array<u32, 0x10000> opcodes{};
+        std::unordered_map<u32, u32> words;
+    };
+    RepeatMisses misses;
+    void ReportMisses();
     /// True when only user data (vertex pointers, constants) can differ from the previous draw: program, targets
     /// and fixed state stay as they are. The flags name the stages whose bindings must be made again.
     bool Repeats(bool is_indexed, bool& bind_vs, bool& bind_ps);

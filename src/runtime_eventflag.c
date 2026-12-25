@@ -54,7 +54,7 @@ static ABI int32_t ef_create(EventFlag **out,const char *name,uint32_t attr,uint
     pthread_cond_init(&ef->cleared,NULL);
     snprintf(ef->name,sizeof(ef->name),"%s",name ? name : "");
 #ifdef __SWITCH__
-    if (ODIN_FAST && !strcmp(ef->name,"RenderDLEventFlag")) {
+    if (!strcmp(ef->name,"RenderDLEventFlag") && !strcmp(nx_platform_root(),"sdmc:/switch/ps4nx/CUSA03873")) {
         const char *v=getenv("DCP_RENDER_CATCH");
         ef->render_gate=!(v && v[0]=='0');
         nx_platform_trace("Odin: late frames %s\n",ef->render_gate ? "caught in the spare time of a tick" : "skipped");

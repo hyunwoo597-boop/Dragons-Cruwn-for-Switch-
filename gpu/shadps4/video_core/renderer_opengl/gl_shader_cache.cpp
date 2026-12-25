@@ -680,7 +680,7 @@ GraphicsProgram* ShaderCache::GetGraphics(const AmdGpu::Regs& regs, bool rect_ta
     return program;
 }
 
-bool ShaderCache::ResyncStage(StageModule& module, const AmdGpu::ShaderProgram& program) {
+void ShaderCache::ResyncStage(StageModule& module, const AmdGpu::ShaderProgram& program) {
     // Only the program's address and user data are read here.
     const Shader::ShaderParams params{
         .user_data = program.user_data,
@@ -688,6 +688,9 @@ bool ShaderCache::ResyncStage(StageModule& module, const AmdGpu::ShaderProgram& 
         .hash = 0,
     };
     SyncStageUserData(*module.info, params);
+}
+
+bool ShaderCache::StillMatches(const StageModule& module) {
     return module.spec.Matches(*module.info, module.spec.runtime_info, {}, false);
 }
 

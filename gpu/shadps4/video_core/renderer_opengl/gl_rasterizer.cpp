@@ -224,6 +224,16 @@ Rasterizer::Rasterizer(AmdGpu::Liverpool* liverpool_, const Capabilities& capabi
 #else
     constexpr const char* GlesRing = "client memory, shader data in a texture";
 #endif
+    if (OdinPerf::Odin()) {
+        std::printf("Odin: speed-ups %s%s\n", OdinPerf::Active() ? "on" : "OFF (ODIN_BASELINE=1 in nx.ini)",
+                    std::getenv("DCP_ODIN_PERF") ? "; the old ODIN_PERF key is ignored" : "");
+        for (const char* key : {"DCP_ODIN_PERF", "DCP_ODIN_TRACE", "DCP_ODIN_OVERLAP", "DCP_ODIN_FPS_TEST", "DCP_RENDER_CATCH",
+                                "DCP_REPEAT_DRAW", "DCP_VBLANK_NOW", "DCP_FLIP_NOW", "DCP_MAIN_PRIO", "DCP_NX_BOOST",
+                                "DCP_NX_SCHED", "DCP_ODIN_WORKERS", "DCP_TEX_HALF", "BOX64_PROFILE",
+                                "BOX64_DYNAREC_BIGBLOCK", "BOX64_DYNAREC_SAFEFLAGS"}) {
+            if (const char* value = std::getenv(key)) std::printf("Odin: nx.ini %s=%s\n", key, value);
+        }
+    }
     std::printf("OpenGL: stream ring %s\n", gles            ? GlesRing
                                             : ring.Persistent() ? "persistent"
                                                                 : "mapped per draw");
@@ -1351,6 +1361,76 @@ bool Rasterizer::IndexedRectTables() {
 #endif
 }
 
+void Rasterizer::DescribeBindings(const Shader::Info& info, std::vector<u32>& out) {
+    out.clear();
+    const auto add = [&out](const auto& value) {
+        static_assert(sizeof(value) % sizeof(u32) == 0);
+        const size_t at = out.size();
+        out.resize(at + sizeof(value) / sizeof(u32));
+        std::memcpy(out.data() + at, &value, sizeof(value));
+    };
+    if (!info.fmasks.empty()) {
+        return;
+    }
+    out.push_back(u32(info.images.size())); // never empty when comparable
+    for (const auto& desc : info.buffers) {
+        if (desc.IsSpecial()) {
+            out.clear();
+            return;
+        }
+        add(desc.GetSharp(info));
+    }
+    for (const auto& desc : info.images) {
+        add(desc.GetSharp(info));
+    }
+    for (const auto& desc : info.samplers) {
+        add(desc.GetSharp(info));
+    }
+    const auto registers = info.UserData();
+    for (u32 mask = info.ud_mask.mask; mask != 0; mask &= mask - 1) {
+        out.push_back(registers[std::countr_zero(mask)]);
+    }
+}
+
+void Rasterizer::ReportMisses() {
+#ifdef __SWITCH__
+    const auto top = [](const auto& next) {
+        std::string text;
+        for (int i = 0; i < 4; ++i) {
+            const auto [name, count] = next();
+            if (count == 0) break;
+            text += fmt::format(" {:#x}:{}", name, count / 600);
+        }
+        return text;
+    };
+    const std::string packets = top([this] {
+        const auto it = std::max_element(misses.opcodes.begin(), misses.opcodes.end());
+        const std::pair<u32, u32> best{u32(it - misses.opcodes.begin()), *it};
+        *it = 0;
+        return best;
+    });
+    const std::string words = top([this] {
+        const auto it = std::max_element(misses.words.begin(), misses.words.end(),
+                                         [](const auto& a, const auto& b) { return a.second < b.second; });
+        if (it == misses.words.end()) return std::pair<u32, u32>{0, 0};
+        const std::pair<u32, u32> best{it->first, it->second};
+        misses.words.erase(it);
+        return best;
+    });
+    nx_platform_trace("ProfRepeat: set again (per frame): packet=%llu registers=%llu images=%llu ring=%llu vs=%llu ps=%llu "
+                      "first=%llu other=%llu; packets%s; registers%s\n",
+                      (unsigned long long)(misses.packet / 600), (unsigned long long)(misses.registers / 600),
+                      (unsigned long long)(misses.images / 600), (unsigned long long)(misses.ring / 600),
+                      (unsigned long long)(misses.vs / 600), (unsigned long long)(misses.ps / 600),
+                      (unsigned long long)(misses.first / 600), (unsigned long long)(misses.other / 600),
+                      packets.c_str(), words.c_str());
+#endif
+    misses.first = misses.packet = misses.registers = misses.images = misses.ring = 0;
+    misses.vs = misses.ps = misses.other = 0;
+    misses.opcodes.fill(0);
+    misses.words.clear();
+}
+
 // Most draws of a busy scene (842 of 1079 in a traced Odin Sphere fight) are small quads that repeat the previous
 // draw's shaders, textures, targets and blending and only point at other vertices. Everything the previous draw bound
 // is still bound then. Any register with a new value, any other packet, a texture upload or a new frame ends the run.
@@ -1363,27 +1443,57 @@ bool Rasterizer::Repeats(bool is_indexed, bool& bind_vs, bool& bind_ps) {
         return on;
     }();
     if (!last_draw.valid) {
+        ++misses.first;
         return false;
     }
     last_draw.valid = false;
     const auto& now = liverpool->generations;
-    if (!enabled || trace_file || now.draw_state != last_draw.draw_state || is_indexed != last_draw.indexed ||
-        texture_cache.Epoch() != last_draw.images) {
+    if (!enabled || trace_file || is_indexed != last_draw.indexed) {
+        ++misses.other;
+        return false;
+    }
+    if (now.draw_state != last_draw.draw_state) {
+        ++misses.packet;
+        ++misses.opcodes[now.last_packet & 0xFFFF];
+        return false;
+    }
+    if (const s32 word = liverpool->FirstDifferentRegister(); word >= 0) {
+        ++misses.registers;
+        ++misses.words[u32(word)];
+        return false;
+    }
+    if (texture_cache.Epoch() != last_draw.images) {
+        ++misses.images;
         return false;
     }
     BeginStreams();
     if (shader_ring.Epoch() != last_draw.ring_epoch) {
+        ++misses.ring;
         return false;
     }
     auto& program = *last_draw.program;
     bind_vs = now.vs_user_data != last_draw.vs_user_data;
-    if (bind_vs && !ShaderCache::ResyncStage(*program.vertex, liverpool->regs.vs_program)) {
-        return false;
+    if (bind_vs) {
+        ShaderCache::ResyncStage(*program.vertex, liverpool->regs.vs_program);
+        if (!ShaderCache::StillMatches(*program.vertex)) {
+            ++misses.vs;
+            return false;
+        }
     }
     bind_ps = program.fragment && now.ps_user_data != last_draw.ps_user_data;
-    if (bind_ps && !ShaderCache::ResyncStage(*program.fragment, liverpool->regs.ps_program)) {
-        return false;
+    if (bind_ps) {
+        ShaderCache::ResyncStage(*program.fragment, liverpool->regs.ps_program);
+        DescribeBindings(*program.fragment->info, wanted_ps);
+        if (!wanted_ps.empty() && wanted_ps == bound_ps) {
+            bind_ps = false; // the same textures and constants from another address
+        } else if (!ShaderCache::StillMatches(*program.fragment)) {
+            ++misses.ps;
+            return false;
+        } else {
+            bound_ps.swap(wanted_ps);
+        }
     }
+    liverpool->SettleRegisters();
     // A texture both stages sample has one set of view parameters: the pixel stage sets them last.
     bind_ps |= program.fragment && bind_vs && !program.vertex->glsl.samplers.empty();
     last_draw.vs_user_data = now.vs_user_data;
@@ -1608,6 +1718,11 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
             .ring_epoch = shader_ring.Epoch(),
             .images = {texture_cache.Epoch().resolved, images_before.host_writes, images_before.frame},
         };
+        liverpool->SettleRegisters();
+        bound_ps.clear();
+        if (last_draw.valid && program->fragment) {
+            DescribeBindings(*program->fragment->info, bound_ps);
+        }
     }
 #ifdef __SWITCH__
     if (detail) NxAdd(g_nx_prof.st, NxTick() - t_st);
@@ -2044,6 +2159,10 @@ static void OdinCopyToLog(const char* path, size_t limit) {
 
 void Rasterizer::OnFlip() {
     last_draw.valid = false;
+    static u32 frames = 0;
+    if (++frames % 600 == 0) {
+        ReportMisses();
+    }
     if (trace_file) {
         std::fprintf(trace_file, "=== OnFlip (draws_traced=%u) ===\n", trace_draw_idx);
     }
