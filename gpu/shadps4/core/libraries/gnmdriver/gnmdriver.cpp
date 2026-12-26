@@ -2264,7 +2264,7 @@ static void ReleaseFrameLabels(const u32* dcb, u32 size_dw) {
             continue;
         }
         const auto* eop = reinterpret_cast<const PM4CmdEventWriteEop*>(&dcb[at]);
-        const VAddr address = eop->Address<VAddr>();
+        const auto address = reinterpret_cast<VAddr>(eop->Address<u8>());
         const auto source = eop->data_sel.Value();
         if (source == DataSelect::Data64 && address % 8 == 0 && runtime_memory_clamp(address, 8) == 8) {
             std::atomic_ref<u64>(*reinterpret_cast<u64*>(address)).store(eop->DataQWord(), std::memory_order_release);
