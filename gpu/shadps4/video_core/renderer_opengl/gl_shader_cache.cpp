@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <cstring>
 #include <span>
+#include <string>
+#include <string_view>
 #include <chrono>
 #include <vector>
 #include <sys/stat.h>
@@ -105,6 +107,33 @@ void BindSamplerUnits(GLuint program, const Shader::Backend::GLSL::Stage* stage,
             gl::Uniform1i(location, GLint(unit));
         }
     }
+}
+
+/// The buffer table entries named by the stage's "<prefix>load(<entry>," calls.
+u64 LoadedBuffers(const Shader::Backend::GLSL::Stage& stage, std::string_view prefix) {
+    u64 loaded = 0;
+    const std::string call = std::string(prefix) + "load(";
+    for (const std::string* text : {&stage.declarations, &stage.main}) {
+        for (size_t at = text->find(call); at != std::string::npos; at = text->find(call, at + 1)) {
+            const size_t digits = at + call.size();
+            u32 entry = 0;
+            size_t end = digits;
+            while (end < text->size() && (*text)[end] >= '0' && (*text)[end] <= '9' && entry < 64) {
+                entry = entry * 10 + u32((*text)[end++] - '0');
+            }
+            if (end == digits) {
+                if (text->compare(digits, 4, "int ") == 0) continue; // the function itself
+                return ~0ull;
+            }
+            if (entry >= 64) return ~0ull;
+            loaded |= 1ull << entry;
+        }
+    }
+    return loaded;
+}
+
+bool Mentions(const Shader::Backend::GLSL::Stage& stage, std::string_view word) {
+    return stage.declarations.find(word) != std::string::npos || stage.main.find(word) != std::string::npos;
 }
 
 void SyncStageUserData(Shader::Info& info, const Shader::ShaderParams& params) {
@@ -578,6 +607,12 @@ GraphicsProgram* ShaderCache::FinishLink(StageModule* vertex, StageModule* fragm
     out.vertex_id_base = gl::GetUniformLocation(program, "vs_vertex_id_base");
     out.rect_draw = gl::GetUniformLocation(program, "vs_rect_draw");
     out.rect_inputs = gl::GetUniformLocation(program, "vs_rect_inputs");
+    out.vs.loaded_buffers = LoadedBuffers(vertex->glsl, "vs_");
+    out.fs.loaded_buffers = fragment ? LoadedBuffers(fragment->glsl, "fs_") : 0;
+    out.mergeable = expansion == PrimitiveExpansion::None && out.base_vertex < 0 && out.base_instance < 0 &&
+                    !Mentions(vertex->glsl, "dcp_vid") && !Mentions(vertex->glsl, "dcp_iid") &&
+                    !Mentions(vertex->glsl, "gl_VertexID") && !Mentions(vertex->glsl, "gl_InstanceID") &&
+                    (!fragment || !Mentions(fragment->glsl, "gl_PrimitiveID"));
     state.UseProgram(program);
     if (const GLint ring = gl::GetUniformLocation(program, "dcp_ring"); ring >= 0) {
         gl::Uniform1i(ring, 0);
@@ -690,8 +725,45 @@ void ShaderCache::ResyncStage(StageModule& module, const AmdGpu::ShaderProgram& 
     SyncStageUserData(*module.info, params);
 }
 
-bool ShaderCache::StillMatches(const StageModule& module) {
-    return module.spec.Matches(*module.info, module.spec.runtime_info, {}, false);
+bool ShaderCache::StillMatches(StageModule& module) {
+    const auto& info = *module.info;
+    const auto full = [&] { return module.spec.Matches(info, module.spec.runtime_info, {}, false); };
+    // The permutation follows from the fetch shader and from the format and stride words of the descriptors. With the
+    // words of an earlier match, the answer is known without taking every descriptor apart again.
+    const auto* fetch = Shader::Gcn::ParseFetchShaderPtr(info);
+    const size_t attributes = fetch ? fetch->attributes.size() : 0;
+    std::array<u32, 48> words;
+    if (!info.images.empty() || !info.samplers.empty() || !info.fmasks.empty() ||
+        attributes + info.buffers.size() * 2 > words.size() || info.sw_stage != SwStage::Vertex) {
+        return full();
+    }
+    u32 count = 0;
+    const auto raw = [](const AmdGpu::Buffer& sharp) { return std::bit_cast<std::array<u32, 4>>(sharp); };
+    constexpr u32 PaddingBits = 1u << 31; // of word 3, the type field: 0 in a valid buffer
+    for (size_t i = 0; i < attributes; ++i) {
+        const auto sharp = fetch->attributes[i].GetSharp(info);
+        words[count++] = (raw(sharp)[3] & ~PaddingBits) | (sharp ? PaddingBits : 0);
+    }
+    for (const auto& desc : info.buffers) {
+        const auto sharp = desc.GetSharp(info);
+        words[count++] = raw(sharp)[1] & 0xFFFF0000u;
+        words[count++] = (raw(sharp)[3] & ~PaddingBits) | (sharp ? PaddingBits : 0);
+    }
+    auto& matched = module.matched;
+    const u64 generation = Shader::Gcn::FetchParseGeneration();
+    if (matched.valid && matched.fetch == fetch && matched.fetch_generation == generation &&
+        matched.count == count && std::memcmp(matched.words.data(), words.data(), count * sizeof(u32)) == 0) {
+        return true;
+    }
+    if (!full()) {
+        return false;
+    }
+    matched.fetch = fetch;
+    matched.fetch_generation = generation;
+    std::memcpy(matched.words.data(), words.data(), count * sizeof(u32));
+    matched.count = count;
+    matched.valid = true;
+    return true;
 }
 
 Shader::Info* ShaderCache::GetCompute(const AmdGpu::ComputeProgram& program) {

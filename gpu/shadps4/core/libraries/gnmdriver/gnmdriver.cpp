@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 
@@ -91,6 +92,8 @@ static constexpr u32 tessellation_offchip_buffer_size = 0x800000u;
 #ifdef __SWITCH__
 // STALL_DUMP: where a guest thread waits inside a gnm call, and the submit handshake state.
 extern "C" void nx_hle_subphase(const char* sub);
+extern "C" int runtime_current_thread_is(const char* name);
+extern "C" uint64_t runtime_memory_clamp(uintptr_t address, uint64_t size);
 static void NxHleSub(const char* sub) {
     nx_hle_subphase(sub);
 }
@@ -2231,6 +2234,47 @@ static inline s32 PatchFlipRequest(u32* cmdbuf, u32 size, u32 vo_handle, u32 buf
     return ORBIS_OK;
 }
 
+#ifdef __SWITCH__
+/// Odin Sphere's render thread, with frames overlapping (ODIN_OVERLAP=0 in nx.ini turns it off).
+static bool OverlapsFrames() {
+    static thread_local const bool render_thread = [] {
+        const bool on = nx_odin_overlap && runtime_current_thread_is("RenderDLThread");
+        if (runtime_current_thread_is("RenderDLThread")) {
+            nx_platform_trace("Odin: next frame %s\n", on ? "built while this one is drawn" : "waits for this one");
+        }
+        return on;
+    }();
+    return render_thread;
+}
+
+/// The render thread spins until the GPU has written the label at the end of each command buffer, and only then lets
+/// the game go on to the next frame. Nothing else in the game reads these labels. Here the GPU thread needs 10 ms and
+/// more for a busy frame, during which the other cores had nothing to do: the labels are written as soon as the buffer
+/// is queued. sceGnmSubmitDone keeps the frames from running ahead.
+static void ReleaseFrameLabels(const u32* dcb, u32 size_dw) {
+    constexpr u32 PacketDwords = sizeof(PM4CmdEventWriteEop) / sizeof(u32);
+    constexpr u32 EventWriteEopHeader = 0xC0044700; // the low two bits are predicate and shader type
+    constexpr u32 TailDwords = 512;                 // the label is the last thing written, before padding or the flip
+    if (size_dw < PacketDwords) {
+        return;
+    }
+    const u32 last = size_dw - PacketDwords;
+    for (u32 at = last > TailDwords ? last - TailDwords : 0; at <= last; ++at) {
+        if ((dcb[at] & ~3u) != EventWriteEopHeader) {
+            continue;
+        }
+        const auto* eop = reinterpret_cast<const PM4CmdEventWriteEop*>(&dcb[at]);
+        const auto address = reinterpret_cast<VAddr>(eop->Address<u8>());
+        const auto source = eop->data_sel.Value();
+        if (source == DataSelect::Data64 && address % 8 == 0 && runtime_memory_clamp(address, 8) == 8) {
+            std::atomic_ref<u64>(*reinterpret_cast<u64*>(address)).store(eop->DataQWord(), std::memory_order_release);
+        } else if (source == DataSelect::Data32Low && address % 4 == 0 && runtime_memory_clamp(address, 4) == 4) {
+            std::atomic_ref<u32>(*reinterpret_cast<u32*>(address)).store(eop->DataDWord(), std::memory_order_release);
+        }
+    }
+}
+#endif
+
 static inline s32 PerformSubmit(u32 count, const u32* dcb_gpu_addrs[], u32* dcb_sizes_in_bytes,
                                 const u32* ccb_gpu_addrs[], u32* ccb_sizes_in_bytes) {
     if (DebugState.ShouldPauseInSubmit()) {
@@ -2302,6 +2346,11 @@ static inline s32 PerformSubmit(u32 count, const u32* dcb_gpu_addrs[], u32* dcb_
             });
         }
         liverpool->SubmitGfx(dcb_span, ccb_span);
+#ifdef __SWITCH__
+        if (OverlapsFrames()) {
+            ReleaseFrameLabels(dcb_gpu_addrs[cbpair], dcb_size_dw);
+        }
+#endif
     }
     return ORBIS_OK;
 }
@@ -2421,19 +2470,10 @@ s32 PS4_SYSV_ABI sceGnmSubmitDone() {
     std::scoped_lock lk{m_submit_lock};
     WaitGpuIdle();
 #ifdef __SWITCH__
-    // Odin Sphere test (ODIN_OVERLAP=1 in nx.ini): the guest builds and submits frame N+1 while the GPU thread
-    // still draws frame N, instead of waiting for the GPU to go idle. At most one frame stays in flight: frame
-    // N+1's end waits until frame N is fully done (its labels written).
-    static const bool odin_overlap = [] {
-        const char* root = nx_platform_root();
-        const char* v = std::getenv("DCP_ODIN_OVERLAP");
-        const bool on = root && std::strcmp(root, "sdmc:/switch/ps4nx/CUSA03873") == 0 && v && v[0] == '1';
-        if (root && std::strcmp(root, "sdmc:/switch/ps4nx/CUSA03873") == 0) {
-            nx_platform_trace("Odin: CPU/GPU frame overlap %s\n", on ? "on (test)" : "off");
-        }
-        return on;
-    }();
-    if (odin_overlap) {
+    // Odin Sphere: the frame's labels were written early (ReleaseFrameLabels), so the render thread is about to build
+    // frame N+1 while the GPU thread works on frame N. The game keeps three sets of command buffers and draw lists;
+    // at most one frame stays in flight: frame N+1's end waits until frame N is done.
+    if (OverlapsFrames()) {
         const u64 index = liverpool->SubmitDone();
         if (index > 1) {
             NXW_BEGIN();

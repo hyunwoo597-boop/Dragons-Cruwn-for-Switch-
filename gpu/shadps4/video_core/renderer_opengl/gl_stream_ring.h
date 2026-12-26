@@ -27,6 +27,10 @@ public:
 
     /// Before a draw's first Push: its offsets stay valid until the draw is issued.
     void BeginDraw();
+    /// Whether BeginDraw would put a fence behind the commands issued so far, or start over.
+    [[nodiscard]] bool WouldFence() const {
+        return (mapped && head / segment_bytes > fenced_segments) || head > capacity - capacity / 3;
+    }
     /// The offset of a copy of `data`, or NoOffset when it cannot fit.
     u32 Push(const void* data, u32 size, u32 alignment);
     /// A copy of guest memory, shared by the draws of one submission.

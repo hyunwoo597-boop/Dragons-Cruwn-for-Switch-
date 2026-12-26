@@ -1420,6 +1420,30 @@ void TextureCache::NextFrame() {
                               (unsigned long long)((rn[0] - rl[0]) / 600), (unsigned long long)((rn[1] - rl[1]) / 600));
             prev_draws = dn[0];
             for (int i = 0; i < 2; ++i) rl[i] = rn[i];
+            static u64 bl[7]{};
+            const u64 bn[7] = {g_nx_prof.stg.load(), g_nx_prof.stg_vs.load(), g_nx_prof.buffers.load(),
+                               g_nx_prof.buffers_kept.load(), g_nx_prof.buffer_bytes.load(), g_nx_prof.textures.load(),
+                               g_nx_prof.textures_kept.load()};
+            const auto per_frame = [&](int i) { return (unsigned long long)((bn[i] - bl[i]) / 600); };
+            const double vs_ms = double(bn[1] - bl[1]) / 19200.0 / 600.0;
+            nx_platform_trace("ProfBind: vs=%.2f ps=%.2f ms, constant buffers=%llu kept=%llu read=%llu KB, textures "
+                              "looked up=%llu kept=%llu (per frame)\n",
+                              vs_ms, double(bn[0] - bl[0]) / 19200.0 / 600.0 - vs_ms, per_frame(2), per_frame(3),
+                              per_frame(4) / 1024, per_frame(5), per_frame(6));
+            for (int i = 0; i < 7; ++i) bl[i] = bn[i];
+            static u64 ml[3]{};
+            const u64 mn[3] = {g_nx_prof.batched.load(), g_nx_prof.batches.load(), g_nx_prof.batch_time.load()};
+            nx_platform_trace("ProfMerge: %llu small draws became %llu (%.2f ms per frame to issue)\n",
+                              (unsigned long long)((mn[0] - ml[0]) / 600), (unsigned long long)((mn[1] - ml[1]) / 600),
+                              double(mn[2] - ml[2]) / 19200.0 / 600.0);
+            for (int i = 0; i < 3; ++i) ml[i] = mn[i];
+            static u64 gl_[3]{};
+            const u64 gn[3] = {g_nx_prof.gpu_after.load(), g_nx_prof.gpu_frames.load(), g_nx_prof.gpu_late.load()};
+            const u64 sent = gn[1] - gl_[1];
+            nx_platform_trace("ProfGpu: still drawing %.1f ms after a frame was sent, over 4 ms in %llu of %llu frames\n",
+                              sent ? double(gn[0] - gl_[0]) / 19200.0 / double(sent) : 0.0,
+                              (unsigned long long)(gn[2] - gl_[2]), (unsigned long long)sent);
+            for (int i = 0; i < 3; ++i) gl_[i] = gn[i];
             nx_platform_trace("Shaders: built=%u (%.0f ms, worst %.0f ms) from SD cache=%u\n", OdinPerf::programs_built,
                               OdinPerf::program_build_ms, OdinPerf::program_worst_ms, OdinPerf::programs_loaded);
             OdinPerf::programs_built = OdinPerf::programs_loaded = 0;

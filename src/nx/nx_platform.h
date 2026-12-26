@@ -9,6 +9,8 @@ extern "C" {
 void nx_platform_init(void);
 /* Immutable after startup. Only the Odin Switch runtime sets this. */
 extern int nx_odin_fast;
+/* Odin Sphere: the next frame is built while the GPU thread still works on this one (gnmdriver.cpp). */
+extern int nx_odin_overlap;
 /* Odin Sphere: frame cap in fps (0 = off). Read by the VideoOut present thread, changed live from the menu. */
 extern volatile int nx_odin_fps_cap;
 void nx_platform_exit(void);

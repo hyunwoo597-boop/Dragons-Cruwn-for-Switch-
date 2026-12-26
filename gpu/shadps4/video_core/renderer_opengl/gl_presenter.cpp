@@ -815,6 +815,9 @@ void Presenter::Show(const Frame& frame, bool is_game_frame) {
 #endif
     const bool swapped = SDL_GL_SwapWindow(window.GetSDLWindow());
 #ifdef __SWITCH__
+    rasterizer->NoteFrameSent();
+#endif
+#ifdef __SWITCH__
     if (sw_t0) g_nx_prof.swap.fetch_add(NxTick() - sw_t0, std::memory_order_relaxed);
 #endif
     if (gles) {

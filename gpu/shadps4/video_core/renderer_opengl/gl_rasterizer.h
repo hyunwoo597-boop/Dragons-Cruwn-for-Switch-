@@ -16,6 +16,7 @@
 #include "video_core/amdgpu/regs.h"
 #include "video_core/renderer_backend.h"
 #include "video_core/renderer_opengl/gl_api.h"
+#include "video_core/renderer_opengl/gl_draw_batch.h"
 #include "video_core/renderer_opengl/gl_capabilities.h"
 #include "video_core/renderer_opengl/gl_guest_watch.h"
 #include "video_core/renderer_opengl/gl_shader_cache.h"
@@ -51,6 +52,18 @@ struct NxProfTicks {
     std::atomic<u64> draw_count{};
     std::atomic<u64> repeats{};     // draws that kept the whole state of the draw before them
     std::atomic<u64> repeats_ps{};  // ... and its textures and pixel constants too
+    std::atomic<u64> stg_vs{};      // the vertex stage's share of stg
+    std::atomic<u64> buffers{};     // constant buffers looked at, kept without reading them, bytes read
+    std::atomic<u64> buffers_kept{};
+    std::atomic<u64> buffer_bytes{};
+    std::atomic<u64> textures{};    // textures looked up, and kept
+    std::atomic<u64> textures_kept{};
+    std::atomic<u64> batches{};     // merged draws issued, the guest draws in them, and the time that took
+    std::atomic<u64> batched{};
+    std::atomic<u64> batch_time{};
+    std::atomic<u64> gpu_after{};   // how long the GPU was still busy with a frame after all of it was sent
+    std::atomic<u64> gpu_frames{};
+    std::atomic<u64> gpu_late{};    // ... by more than 4 ms
 };
 inline NxProfTicks g_nx_prof;
 inline u64 NxTick() {
@@ -96,7 +109,8 @@ public:
     bool InvalidateMemory(VAddr address, u64 size, bool assume_locks) override;
     void WaitHostCopies() override {}
 
-    void DrainDrawPipe(u32, u32, const char*) override {}
+    /// The command stream is about to do something other than draw: what was gathered goes first.
+    void DrainDrawPipe(u32 reason, u32, const char*) override;
     bool RunInOrder(OrderedTask task, const void* data, u32 size, u64 toggle) override;
     [[nodiscard]] u64 DrawPipeHead() const override {
         return 0;
@@ -169,11 +183,17 @@ private:
         TextureCache::BindEpoch images{};
     };
     LastDraw last_draw{};
+    /// Draws gathered with the state of last_draw, not issued yet.
+    DrawBatch batch;
+    GraphicsProgram* batch_program{};
     /// What the pixel stage of the last draw had bound: descriptors and constants themselves, since the game puts them
     /// at a new address for every draw. Empty when a stage uses something that cannot be compared this way.
     std::vector<u32> bound_ps;
     std::vector<u32> wanted_ps;
     static void DescribeBindings(const Shader::Info& info, std::vector<u32>& out);
+    /// Whether the constant engine rewrote the tables a stage's descriptors came from, or its constant buffers.
+    bool TablesRewritten(const Shader::Info& info) const;
+    bool BuffersRewritten(const Shader::Info& info) const;
     /// Why draws did not repeat (ProfRepeat lines).
     struct RepeatMisses {
         u64 first{}, packet{}, registers{}, images{}, ring{}, vs{}, ps{}, other{};
@@ -213,13 +233,36 @@ private:
     bool AttachImage(GLenum attachment, const Image& image);
     void ClearTargets(const AttachedTargets& targets);
     void BindStage(const Shader::Info& info, StageLocations& locations,
-                   const Shader::Backend::GLSL::Stage& glsl);
+                   const Shader::Backend::GLSL::Stage& glsl, bool keep_buffers, bool keep_textures);
+    /// Set by BindTexture: a real image was bound, not the stand-in for a missing one.
+    bool texture_found{};
     u32 BindTexture(const Shader::Info& info, const Shader::Backend::GLSL::CombinedSampler& combined,
                      GLuint unit);
     GLuint SamplerFor(AmdGpu::Sampler sharp, bool shadow, bool is_depth, bool nearest_only);
     bool BindVertexInputs(const GraphicsProgram& program, u32 first_instance, u32 first_vertex,
                           bool rect_list);
     void SetEnabledAttributes(u32 wanted);
+    /// Adds the draw to `batch` instead of issuing it; false when it has to be issued by itself.
+    bool GatherDraw(const GraphicsProgram& program, bool is_indexed, u32 index_offset, u32 first_vertex);
+    /// Issues the gathered draws. Goes before anything that changes state they depend on.
+    void FlushBatch() {
+        if (!batch.Empty()) {
+            IssueBatch();
+        }
+    }
+    void IssueBatch();
+#ifdef __SWITCH__
+    /// Whether the GPU itself is what holds the frame rate back (ProfGpu line).
+    GLsync frame_fence{};
+    u64 frame_sent{};
+    u64 frame_seen_busy{};
+    void PollFrame();
+
+public:
+    void NoteFrameSent();
+
+private:
+#endif
     bool PrepareIndexedRectangles(const GraphicsProgram& program, u32 index_offset, u32 first_vertex,
                                   u32 first_instance, GLsizei& strip_instances);
     bool WriteRectInputs(const GraphicsProgram& program, u32 first_instance, u32 guest_instances);

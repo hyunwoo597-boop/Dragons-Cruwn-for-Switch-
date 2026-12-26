@@ -7,7 +7,7 @@ namespace OdinResolution {
 inline bool enabled = false;
 inline bool Requested(const char* root, bool dcp, const char* mode) {
     return !dcp && root && std::strcmp(root, "sdmc:/switch/ps4nx/CUSA03873") == 0 &&
-           mode && std::strcmp(mode, "720p") == 0;
+           !(mode && std::strcmp(mode, "1080p") == 0); // 720p unless 1080p was chosen
 }
 constexpr int Edge(int x) { return (x * 2 + (x < 0 ? -1 : 1)) / 3; }
 constexpr bool FullSize(unsigned w, unsigned h) {
