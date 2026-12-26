@@ -24,6 +24,7 @@
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_blend_rewrite.h"
 #include "video_core/renderer_vulkan/vk_depth_stencil_state.h"
+#include "video_core/renderer_vulkan/vk_draw_pipe.h"
 
 #ifdef __SWITCH__
 extern "C" void nx_platform_trace(const char* format, ...);
@@ -34,6 +35,7 @@ namespace {
 
 constexpr u32 GdsBytes = 64 * 1024;
 constexpr u32 DwordAlignment = 4;
+constexpr u32 MaxComparedConstants = 4096;
 constexpr u32 VertexAlignment = 16;
 constexpr u32 MaxVertexAttributes = 16;
 constexpr u32 ConstantAttributeDivisor = 0x7FFFFFFF;
@@ -228,7 +230,7 @@ Rasterizer::Rasterizer(AmdGpu::Liverpool* liverpool_, const Capabilities& capabi
         std::printf("Odin: speed-ups %s%s\n", OdinPerf::Active() ? "on" : "OFF (ODIN_BASELINE=1 in nx.ini)",
                     std::getenv("DCP_ODIN_PERF") ? "; the old ODIN_PERF key is ignored" : "");
         for (const char* key : {"DCP_ODIN_PERF", "DCP_ODIN_TRACE", "DCP_ODIN_OVERLAP", "DCP_ODIN_FPS_TEST", "DCP_RENDER_CATCH",
-                                "DCP_REPEAT_DRAW", "DCP_VBLANK_NOW", "DCP_FLIP_NOW", "DCP_MAIN_PRIO", "DCP_NX_BOOST",
+                                "DCP_REPEAT_DRAW", "DCP_MERGE_DRAW", "DCP_VBLANK_NOW", "DCP_FLIP_NOW", "DCP_MAIN_PRIO", "DCP_NX_BOOST",
                                 "DCP_NX_SCHED", "DCP_ODIN_WORKERS", "DCP_TEX_HALF", "BOX64_PROFILE",
                                 "BOX64_DYNAREC_BIGBLOCK", "BOX64_DYNAREC_SAFEFLAGS"}) {
             if (const char* value = std::getenv(key)) std::printf("Odin: nx.ini %s=%s\n", key, value);
@@ -318,6 +320,9 @@ bool Rasterizer::FilterDraw() {
     const auto& regs = liverpool->regs;
     using Mode = AmdGpu::ColorControl::OperationMode;
     const auto mode = regs.color_control.mode;
+    if (mode == Mode::EliminateFastClear || mode == Mode::Resolve) {
+        FlushBatch();
+    }
     if (mode == Mode::EliminateFastClear) {
         if (trace_file) std::fprintf(trace_file, "OP: EliminateFastClear\n");
         EliminateFastClear();
@@ -715,6 +720,7 @@ void Rasterizer::BindStage(const Shader::Info& info, StageLocations& locations,
             user_data[slot] = registers[index];
         }
         if (UniformChanged(locations.sent_user_data, user_data)) {
+            FlushBatch();
             gl::Uniform4uiv(locations.user_data, 4, user_data.data());
         }
     }
@@ -734,6 +740,12 @@ void Rasterizer::BindStage(const Shader::Info& info, StageLocations& locations,
             const auto& desc = info.buffers[i];
             u32 offset = StreamRing::NoOffset;
             u32 size = 0;
+            // Declared but never read by the shader. The flattened user data holds this draw's vertex addresses, so
+            // sending it would make every draw differ from the one before for nothing.
+            if (i < 64 && !(locations.loaded_buffers >> i & 1)) {
+                table[i] = {};
+                continue;
+            }
             switch (desc.buffer_type) {
             case Shader::BufferType::Guest: {
                 const auto sharp = desc.GetSharp(info);
@@ -752,15 +764,35 @@ void Rasterizer::BindStage(const Shader::Info& info, StageLocations& locations,
 #endif
                     continue;
                 }
-                bound = {};
                 if (address != 0 && guest_size != 0) {
                     size = u32(memory->ClampRangeSize(address, guest_size));
+                    // The game writes its constants to a new place for every draw, mostly with the same values.
+                    if (keep_buffers && locations.sent_buffers && bound.address != 0 && bound.size == guest_size &&
+                        size != 0 && bound.content.size() == size &&
+                        std::memcmp(bound.content.data(), reinterpret_cast<const void*>(address), size) == 0) {
+                        bound.address = address;
+                        table[i] = (*locations.sent_buffers)[i];
+#ifdef __SWITCH__
+                        NxAdd(g_nx_prof.buffers_kept, 1);
+#endif
+                        continue;
+                    }
+                }
+                bound.address = 0;
+                bound.size = 0;
+                bound.content.clear();
+                if (address != 0 && guest_size != 0) {
                     offset = shader_ring.PushGuest(address, size, DwordAlignment);
 #ifdef __SWITCH__
                     NxAdd(g_nx_prof.buffer_bytes, size);
 #endif
                     if (offset != StreamRing::NoOffset) {
-                        bound = {address, guest_size};
+                        bound.address = address;
+                        bound.size = guest_size;
+                        if (size <= MaxComparedConstants) {
+                            const auto* bytes = reinterpret_cast<const u8*>(address);
+                            bound.content.assign(bytes, bytes + size);
+                        }
                     }
                 }
                 break;
@@ -818,7 +850,10 @@ void Rasterizer::BindStage(const Shader::Info& info, StageLocations& locations,
         } else {
             changed = UniformChanged(locations.sent_buffers, table);
         }
-        if (changed) gl::Uniform2uiv(locations.buffers, GLsizei(used), table[0].data());
+        if (changed) {
+            FlushBatch();
+            gl::Uniform2uiv(locations.buffers, GLsizei(used), table[0].data());
+        }
     }
     const u32 num_textures = u32(glsl.samplers.size());
     auto& bound_textures = locations.bound_textures;
@@ -869,6 +904,7 @@ void Rasterizer::BindStage(const Shader::Info& info, StageLocations& locations,
 #ifdef __SWITCH__
         NxAdd(g_nx_prof.textures, 1);
 #endif
+        FlushBatch();
         const u32 shift = BindTexture(info, glsl.samplers[i], locations.sampler_units[i]);
         if (comparable) {
             bound_textures[i].known = texture_found;
@@ -928,6 +964,133 @@ static const VertexFormat* CachedVertexFormat(AmdGpu::DataFormat data, AmdGpu::N
         known[index] = FindVertexFormat(Vulkan::LiverpoolToVK::TrySurfaceFormat(data, number));
     }
     return known[index];
+}
+
+// MERGE_DRAW=0 in nx.ini turns it off.
+bool Rasterizer::GatherDraw(const GraphicsProgram& program, bool is_indexed, u32 index_offset, u32 first_vertex) {
+    static const bool enabled = [this] {
+        const char* v = std::getenv("DCP_MERGE_DRAW");
+        const bool on = OdinPerf::Active() && ring.Persistent() && !(v && v[0] == '0');
+        std::printf("OpenGL: small draws %s\n", on ? "merged" : "issued one by one");
+        return on;
+    }();
+    if (!enabled || trace_file || !program.mergeable) {
+        return false;
+    }
+    const auto& regs = liverpool->regs;
+    const auto& fetch = program.vertex->spec.fetch_shader_data;
+    const bool restart = (regs.enable_primitive_restart & 1) != 0;
+    if (!fetch || fetch->attributes.empty() || fetch->attributes.size() > DrawBatch::MaxAttributes ||
+        regs.num_indices > DrawBatch::MaxIndicesPerDraw || regs.num_instances.NumInstances() != 1 ||
+        (restart && !gles)) {
+        return false;
+    }
+    DrawBatch::Topology topology;
+    switch (regs.primitive_type) {
+    case AmdGpu::PrimitiveType::TriangleList:
+        topology = DrawBatch::Topology::TriangleList;
+        break;
+    case AmdGpu::PrimitiveType::TriangleStrip:
+        topology = DrawBatch::Topology::TriangleStrip;
+        break;
+    case AmdGpu::PrimitiveType::TriangleFan:
+        topology = DrawBatch::Topology::TriangleFan;
+        break;
+    default:
+        return false;
+    }
+    std::array<DrawBatch::Source, DrawBatch::MaxAttributes> sources;
+    u32 count = 0;
+    for (const auto& attrib : fetch->attributes) {
+        const auto buffer = attrib.GetSharp(*program.vertex->info);
+        if (attrib.semantic >= MaxVertexAttributes || buffer.base_address == 0 || buffer.GetSize() == 0 ||
+            attrib.GetStepRate() != Shader::Gcn::VertexAttribute::InstanceIdType::None) {
+            return false;
+        }
+        const auto* format = CachedVertexFormat(buffer.GetDataFmt(), buffer.GetNumberFmt());
+        if (!format) {
+            return false;
+        }
+        sources[count++] = {
+            .data = reinterpret_cast<const u8*>(buffer.base_address),
+            .size = memory->ClampRangeSize(buffer.base_address, buffer.GetSize()),
+            .format = format,
+            .stride = buffer.GetStride(),
+            .bytes = VertexFormatBytes(*format),
+            .location = attrib.semantic,
+        };
+    }
+    // GL's own default where the driver cannot choose.
+    const bool provoking_first = (!gles || gl::ProvokingVertex) &&
+                                 regs.polygon_control.provoking_vtx_last != AmdGpu::ProvokingVtxLast::Last;
+    const auto add = [&](const auto* indices) {
+        const std::span<const DrawBatch::Source> attributes{sources.data(), count};
+        auto result = batch.Add(topology, indices, regs.num_indices, restart, provoking_first, first_vertex, attributes);
+        if (result == DrawBatch::Result::Full) {
+            FlushBatch();
+            result = batch.Add(topology, indices, regs.num_indices, restart, provoking_first, first_vertex, attributes);
+        }
+        return result == DrawBatch::Result::Added;
+    };
+    bool added;
+    if (is_indexed) {
+        const bool index16 = regs.index_buffer_type.index_type == AmdGpu::IndexType::Index16;
+        const u32 size = index16 ? 2 : 4;
+        const VAddr address = regs.index_base_address.Address<VAddr>() + VAddr(index_offset) * size;
+        const u64 bytes = u64(regs.num_indices) * size;
+        if (address % size != 0 || memory->ClampRangeSize(address, bytes) != bytes) {
+            return false;
+        }
+        added = index16 ? add(reinterpret_cast<const u16*>(address)) : add(reinterpret_cast<const u32*>(address));
+    } else {
+        added = add(static_cast<const u32*>(nullptr));
+    }
+    if (added) {
+        batch_program = const_cast<GraphicsProgram*>(&program);
+    }
+    return added;
+}
+
+void Rasterizer::IssueBatch() {
+#ifdef __SWITCH__
+    const u64 t0 = NxTick();
+    NxAdd(g_nx_prof.batches, 1);
+    NxAdd(g_nx_prof.batched, batch.Draws());
+#endif
+    // No BeginDraw here: it could put a fence in front of these draws, or start the ring over under their constants.
+    const auto vertices = batch.Vertices();
+    const u32 stride = batch.Stride();
+    const u32 vertex_offset = ring.Push(vertices.data(), u32(vertices.size()), stride);
+    const auto indices = batch.IndicesFrom(vertex_offset == StreamRing::NoOffset ? 0 : vertex_offset / stride);
+    const u32 index_offset = vertex_offset == StreamRing::NoOffset
+                                 ? StreamRing::NoOffset
+                                 : ring.Push(indices.data(), u32(indices.size_bytes()), sizeof(u32));
+    if (index_offset == StreamRing::NoOffset) {
+        Report("merged draws larger than the stream ring were dropped");
+        batch.Clear();
+        return;
+    }
+    state.BindVertexArray(vertex_array);
+    state.UseProgram(batch_program->handle);
+    state.BindArrayBuffer(ring.Buffer());
+    // The attributes point at the start of the ring and the indices say where the vertices are, so the pointers stay
+    // as they are from one batch to the next.
+    u32 wanted = 0;
+    for (const auto& attribute : batch.Layout()) {
+        const auto& format = *static_cast<const VertexFormat*>(attribute.format);
+        state.VertexAttrib(attribute.location, format.integer, format.size, format.type, format.normalized,
+                           GLsizei(stride), attribute.offset);
+        state.VertexDivisor(attribute.location, 0);
+        wanted |= 1u << attribute.location;
+    }
+    SetEnabledAttributes(wanted);
+    state.BindElementBuffer(ring.Buffer());
+    gl::DrawElementsInstanced(GL_TRIANGLES, GLsizei(indices.size()), GL_UNSIGNED_INT,
+                              reinterpret_cast<const void*>(uintptr_t(index_offset)), 1);
+    batch.Clear();
+#ifdef __SWITCH__
+    NxAdd(g_nx_prof.batch_time, NxTick() - t0);
+#endif
 }
 
 // `first_vertex` moves the attributes themselves when the draw has no way to say it (OpenGL ES).
@@ -1644,6 +1807,9 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
     const bool repeat = Repeats(is_indexed, bind_vs, bind_ps);
     // Taken before anything is looked up: a write from another thread meanwhile must be seen by the next draw.
     const auto images_before = texture_cache.Epoch();
+    if (!repeat) {
+        FlushBatch();
+    }
     GraphicsProgram* program = repeat ? last_draw.program : shaders.GetGraphics(regs, rect_tables);
 #ifdef __SWITCH__
     if (detail) NxAdd(g_nx_prof.shd, NxTick() - t_shd);
@@ -1718,8 +1884,13 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
 #ifdef __SWITCH__
     const u64 t_vtx = detail ? NxTick() : 0;
 #endif
+    const bool gathered = GatherDraw(*program, is_indexed, index_offset, vertex_offset);
+    if (!gathered) {
+        FlushBatch();
+    }
     const bool prepared =
-        rect_tables ? PrepareIndexedRectangles(*program, index_offset, vertex_offset, instance_offset, rect_strips)
+        gathered      ? true
+        : rect_tables ? PrepareIndexedRectangles(*program, index_offset, vertex_offset, instance_offset, rect_strips)
                     : BindVertexInputs(*program, instance_offset, moved_vertices, rect_list);
 #ifdef __SWITCH__
     if (detail) NxAdd(g_nx_prof.vtx, NxTick() - t_vtx);
@@ -1736,7 +1907,9 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
     u32 index_ring_offset = 0;
     bool index16 = regs.index_buffer_type.index_type == AmdGpu::IndexType::Index16;
     GLsizei count = GLsizei(regs.num_indices);
-    if (quad_list) {
+    if (gathered) {
+        // Vertices and indices leave with the batch.
+    } else if (quad_list) {
         if (regs.num_indices > ring.Capacity() / sizeof(u32) / 2) {
             Report("a quad list larger than the stream ring was dropped");
             return;
@@ -1854,7 +2027,9 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
 #ifdef __SWITCH__
     const u64 gl_t0 = detail ? NxTick() : 0;
 #endif
-    if (rect_tables) {
+    if (gathered) {
+        // IssueBatch draws it, before any other state is set.
+    } else if (rect_tables) {
         gl::DrawArraysInstanced(mode, 0, RectStripVertices, rect_strips);
     } else if (rect_list) {
         if (instances > 1) {
@@ -2114,6 +2289,7 @@ Image* Rasterizer::ClearFilledImage(VAddr address, u64 size, u32 value) {
 
 void Rasterizer::DispatchDirect() {
     last_draw.valid = false;
+    FlushBatch();
 #ifdef __SWITCH__
     const u64 cs_t0 = NxTick();
     struct CsScope {
@@ -2167,6 +2343,7 @@ void Rasterizer::DispatchIndirect(VAddr, u32, u32) {
 
 void Rasterizer::FillBuffer(VAddr address, u32 num_bytes, u32 value, bool is_gds) {
     last_draw.valid = false;
+    FlushBatch();
     if (trace_file) {
         std::fprintf(trace_file, "OP: FillBuffer addr=%#llx bytes=%u val=0x%x gds=%d\n",
                      static_cast<unsigned long long>(address), num_bytes, value, is_gds ? 1 : 0);
@@ -2187,6 +2364,7 @@ void Rasterizer::FillBuffer(VAddr address, u32 num_bytes, u32 value, bool is_gds
 
 void Rasterizer::CopyBuffer(VAddr dst, VAddr src, u32 num_bytes, bool dst_gds, bool src_gds) {
     last_draw.valid = false;
+    FlushBatch();
     if (trace_file) {
         std::fprintf(trace_file, "OP: CopyBuffer dst=%#llx src=%#llx bytes=%u\n",
                      static_cast<unsigned long long>(dst), static_cast<unsigned long long>(src),
@@ -2210,6 +2388,7 @@ u32 Rasterizer::ReadDataFromGds(u32 gds_offset) {
 }
 
 bool Rasterizer::RunInOrder(OrderedTask task, const void* data, u32, u64) {
+    FlushBatch(); // it may tell the game that the draws before it are done
     task(*this, static_cast<const u8*>(data));
     return false;
 }
@@ -2225,21 +2404,35 @@ bool Rasterizer::InvalidateMemory(VAddr address, u64 size, bool) {
     return true;
 }
 
+void Rasterizer::DrainDrawPipe(u32 reason, u32, const char*) {
+    // The constant engine writes before every draw; gathered draws have copied what they read.
+    if (reason != Vulkan::DrawPipe::ReasonConstRam) {
+        FlushBatch();
+    }
+}
+
 u64 Rasterizer::Flush() {
+    FlushBatch();
     gl::Flush();
     return 0;
 }
 
 void Rasterizer::Finish() {
+    FlushBatch();
     gl::Finish();
 }
 
 void Rasterizer::OnSubmit() {
     last_draw.valid = false;
+    FlushBatch();
     ForgetStreamCopies();
 }
 
 void Rasterizer::BeginStreams() {
+    // A fence only covers commands issued before it, and gathered draws still read their constants from the ring.
+    if (!batch.Empty() && (ring.WouldFence() || shader_ring.WouldFence())) {
+        IssueBatch();
+    }
     ring.BeginDraw();
     if (gles_shader_ring) {
         gles_shader_ring->BeginDraw();
@@ -2281,6 +2474,7 @@ static void OdinCopyToLog(const char* path, size_t limit) {
 
 void Rasterizer::OnFlip() {
     last_draw.valid = false;
+    FlushBatch();
     static u32 frames = 0;
     if (++frames % 600 == 0) {
         ReportMisses();
@@ -2369,6 +2563,7 @@ void Rasterizer::EndDrawTrace(const char* shaders_path) {
 
 void Rasterizer::ResetState() {
     last_draw.valid = false;
+    FlushBatch();
     using Cap = GlState::Cap;
     state.BindFramebuffer(0);
     for (const Cap cap : {Cap::ScissorTest, Cap::DepthTest, Cap::StencilTest, Cap::CullFace,

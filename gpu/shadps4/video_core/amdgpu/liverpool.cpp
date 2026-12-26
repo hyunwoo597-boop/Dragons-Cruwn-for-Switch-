@@ -114,6 +114,9 @@ void Liverpool::ProcessCommands() {
             command_queue.pop();
             --num_commands;
         }
+        if (rasterizer) {
+            rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonCommands); // it may have come after the check above
+        }
         NxGpuPhase("command", 0); // presenter Show/PrepareFrame, texture work sent from other threads
         callback();
         ++generations.draw_state; // it may have used the context for its own drawing
@@ -190,6 +193,9 @@ void Liverpool::Process(std::stop_token stoken) {
             }
             ++generations.draw_state; // another queue or submission ran in between
             task.resume();
+            if (rasterizer) {
+                rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonCommands); // nothing waits across submissions
+            }
 
             if (task.done()) {
                 task.destroy();

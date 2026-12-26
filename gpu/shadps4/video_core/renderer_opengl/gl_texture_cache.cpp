@@ -1431,6 +1431,12 @@ void TextureCache::NextFrame() {
                               vs_ms, double(bn[0] - bl[0]) / 19200.0 / 600.0 - vs_ms, per_frame(2), per_frame(3),
                               per_frame(4) / 1024, per_frame(5), per_frame(6));
             for (int i = 0; i < 7; ++i) bl[i] = bn[i];
+            static u64 ml[3]{};
+            const u64 mn[3] = {g_nx_prof.batched.load(), g_nx_prof.batches.load(), g_nx_prof.batch_time.load()};
+            nx_platform_trace("ProfMerge: %llu small draws became %llu (%.2f ms per frame to issue)\n",
+                              (unsigned long long)((mn[0] - ml[0]) / 600), (unsigned long long)((mn[1] - ml[1]) / 600),
+                              double(mn[2] - ml[2]) / 19200.0 / 600.0);
+            for (int i = 0; i < 3; ++i) ml[i] = mn[i];
             nx_platform_trace("Shaders: built=%u (%.0f ms, worst %.0f ms) from SD cache=%u\n", OdinPerf::programs_built,
                               OdinPerf::program_build_ms, OdinPerf::program_worst_ms, OdinPerf::programs_loaded);
             OdinPerf::programs_built = OdinPerf::programs_loaded = 0;

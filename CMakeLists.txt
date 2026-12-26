@@ -607,6 +607,11 @@ target_compile_definitions(dcp-opengl-perf-tests PRIVATE DCP_SOURCE_DIR="${CMAKE
 target_compile_options(dcp-opengl-perf-tests PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(dcp-opengl-perf-tests PRIVATE SDL3::SDL3 Threads::Threads)
 
+# Focused tests of merging small draws (gl_draw_batch.h); no OpenGL. Not part of the default build.
+add_executable(dcp-draw-batch-tests EXCLUDE_FROM_ALL tests/draw_batch_tests.cpp)
+set_target_properties(dcp-draw-batch-tests PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(dcp-draw-batch-tests PRIVATE gpu/shim gpu/shadps4)
+
 # Focused tests of the narrower-than-16:9 water reader skip (tools/test.ps1); not part of the default build.
 add_executable(dcp-narrow-water-reader-tests EXCLUDE_FROM_ALL tests/narrow_water_reader_tests.cpp)
 set_target_properties(dcp-narrow-water-reader-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)

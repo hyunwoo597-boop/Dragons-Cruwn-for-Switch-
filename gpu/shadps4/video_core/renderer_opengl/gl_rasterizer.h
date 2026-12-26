@@ -16,6 +16,7 @@
 #include "video_core/amdgpu/regs.h"
 #include "video_core/renderer_backend.h"
 #include "video_core/renderer_opengl/gl_api.h"
+#include "video_core/renderer_opengl/gl_draw_batch.h"
 #include "video_core/renderer_opengl/gl_capabilities.h"
 #include "video_core/renderer_opengl/gl_guest_watch.h"
 #include "video_core/renderer_opengl/gl_shader_cache.h"
@@ -57,6 +58,9 @@ struct NxProfTicks {
     std::atomic<u64> buffer_bytes{};
     std::atomic<u64> textures{};    // textures looked up, and kept
     std::atomic<u64> textures_kept{};
+    std::atomic<u64> batches{};     // merged draws issued, the guest draws in them, and the time that took
+    std::atomic<u64> batched{};
+    std::atomic<u64> batch_time{};
 };
 inline NxProfTicks g_nx_prof;
 inline u64 NxTick() {
@@ -102,7 +106,8 @@ public:
     bool InvalidateMemory(VAddr address, u64 size, bool assume_locks) override;
     void WaitHostCopies() override {}
 
-    void DrainDrawPipe(u32, u32, const char*) override {}
+    /// The command stream is about to do something other than draw: what was gathered goes first.
+    void DrainDrawPipe(u32 reason, u32, const char*) override;
     bool RunInOrder(OrderedTask task, const void* data, u32 size, u64 toggle) override;
     [[nodiscard]] u64 DrawPipeHead() const override {
         return 0;
@@ -175,6 +180,9 @@ private:
         TextureCache::BindEpoch images{};
     };
     LastDraw last_draw{};
+    /// Draws gathered with the state of last_draw, not issued yet.
+    DrawBatch batch;
+    GraphicsProgram* batch_program{};
     /// What the pixel stage of the last draw had bound: descriptors and constants themselves, since the game puts them
     /// at a new address for every draw. Empty when a stage uses something that cannot be compared this way.
     std::vector<u32> bound_ps;
@@ -231,6 +239,15 @@ private:
     bool BindVertexInputs(const GraphicsProgram& program, u32 first_instance, u32 first_vertex,
                           bool rect_list);
     void SetEnabledAttributes(u32 wanted);
+    /// Adds the draw to `batch` instead of issuing it; false when it has to be issued by itself.
+    bool GatherDraw(const GraphicsProgram& program, bool is_indexed, u32 index_offset, u32 first_vertex);
+    /// Issues the gathered draws. Goes before anything that changes state they depend on.
+    void FlushBatch() {
+        if (!batch.Empty()) {
+            IssueBatch();
+        }
+    }
+    void IssueBatch();
     bool PrepareIndexedRectangles(const GraphicsProgram& program, u32 index_offset, u32 first_vertex,
                                   u32 first_instance, GLsizei& strip_instances);
     bool WriteRectInputs(const GraphicsProgram& program, u32 first_instance, u32 guest_instances);
