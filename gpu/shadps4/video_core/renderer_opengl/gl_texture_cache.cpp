@@ -1437,6 +1437,13 @@ void TextureCache::NextFrame() {
                               (unsigned long long)((mn[0] - ml[0]) / 600), (unsigned long long)((mn[1] - ml[1]) / 600),
                               double(mn[2] - ml[2]) / 19200.0 / 600.0);
             for (int i = 0; i < 3; ++i) ml[i] = mn[i];
+            static u64 gl_[3]{};
+            const u64 gn[3] = {g_nx_prof.gpu_after.load(), g_nx_prof.gpu_frames.load(), g_nx_prof.gpu_late.load()};
+            const u64 sent = gn[1] - gl_[1];
+            nx_platform_trace("ProfGpu: still drawing %.1f ms after a frame was sent, over 4 ms in %llu of %llu frames\n",
+                              sent ? double(gn[0] - gl_[0]) / 19200.0 / double(sent) : 0.0,
+                              (unsigned long long)(gn[2] - gl_[2]), (unsigned long long)sent);
+            for (int i = 0; i < 3; ++i) gl_[i] = gn[i];
             nx_platform_trace("Shaders: built=%u (%.0f ms, worst %.0f ms) from SD cache=%u\n", OdinPerf::programs_built,
                               OdinPerf::program_build_ms, OdinPerf::program_worst_ms, OdinPerf::programs_loaded);
             OdinPerf::programs_built = OdinPerf::programs_loaded = 0;

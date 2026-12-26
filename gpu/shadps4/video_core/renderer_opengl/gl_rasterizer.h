@@ -61,6 +61,9 @@ struct NxProfTicks {
     std::atomic<u64> batches{};     // merged draws issued, the guest draws in them, and the time that took
     std::atomic<u64> batched{};
     std::atomic<u64> batch_time{};
+    std::atomic<u64> gpu_after{};   // how long the GPU was still busy with a frame after all of it was sent
+    std::atomic<u64> gpu_frames{};
+    std::atomic<u64> gpu_late{};    // ... by more than 4 ms
 };
 inline NxProfTicks g_nx_prof;
 inline u64 NxTick() {
@@ -248,6 +251,18 @@ private:
         }
     }
     void IssueBatch();
+#ifdef __SWITCH__
+    /// Whether the GPU itself is what holds the frame rate back (ProfGpu line).
+    GLsync frame_fence{};
+    u64 frame_sent{};
+    u64 frame_seen_busy{};
+    void PollFrame();
+
+public:
+    void NoteFrameSent();
+
+private:
+#endif
     bool PrepareIndexedRectangles(const GraphicsProgram& program, u32 index_offset, u32 first_vertex,
                                   u32 first_instance, GLsizei& strip_instances);
     bool WriteRectInputs(const GraphicsProgram& program, u32 first_instance, u32 guest_instances);

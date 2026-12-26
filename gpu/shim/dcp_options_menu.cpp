@@ -839,7 +839,7 @@ std::string NxShown(const DcpOptions::NxSetting& setting) {
     if (std::strcmp(setting.env_key, "ODIN_WORKERS") == 0)
         return !env || !*env || !std::strcmp(env, "balanced") ? "balanced" : "split";
     if (std::strcmp(setting.env_key, "ODIN_RESOLUTION") == 0)
-        return env && std::strcmp(env, "720p") == 0 ? "720p" : "1080p";
+        return env && std::strcmp(env, "1080p") == 0 ? "1080p" : "720p";
     if (!env || !*env) {
         if (std::strcmp(setting.env_key, "VSYNC") == 0) {
             return DcpSettings::Get().vsync ? "1" : "0";

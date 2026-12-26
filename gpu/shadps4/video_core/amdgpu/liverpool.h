@@ -170,14 +170,16 @@ public:
         mapped_queues[GfxQueueId].dcb_buffer_offset = 0;
         submit_done = true;
         const u64 index = ++dones_requested;
+        done_marks[index % done_marks.size()] = gfx_submitted;
         submit_cv.notify_one();
         return index;
     }
 
-    /// Odin Sphere overlap test: waits until frame ends up to `index` are fully processed (labels written).
+    /// Odin Sphere: waits until everything submitted before frame end `index` (one of the last few) is processed,
+    /// whatever was submitted since. Its labels are written then and its command buffers no longer read.
     void WaitFramesDone(u64 index) {
         std::unique_lock lk{submit_mutex};
-        while (dones_processed < index) {
+        while (gfx_retired < done_marks[index % done_marks.size()]) {
             done_cv.wait_for(lk, std::chrono::milliseconds(5));
         }
     }
@@ -348,6 +350,9 @@ private:
     std::condition_variable_any submit_cv;
     u64 dones_requested{};
     u64 dones_processed{};
+    u64 gfx_submitted{};                ///< graphics submissions so far, and those finished
+    u64 gfx_retired{};
+    std::array<u64, 8> done_marks{};    ///< gfx_submitted at the last frame ends
     std::condition_variable_any done_cv;
     std::queue<Common::UniqueFunction<void>> command_queue{};
     std::thread::id gpu_id;

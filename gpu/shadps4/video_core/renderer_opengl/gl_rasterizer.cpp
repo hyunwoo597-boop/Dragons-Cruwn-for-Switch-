@@ -229,7 +229,7 @@ Rasterizer::Rasterizer(AmdGpu::Liverpool* liverpool_, const Capabilities& capabi
     if (OdinPerf::Odin()) {
         std::printf("Odin: speed-ups %s%s\n", OdinPerf::Active() ? "on" : "OFF (ODIN_BASELINE=1 in nx.ini)",
                     std::getenv("DCP_ODIN_PERF") ? "; the old ODIN_PERF key is ignored" : "");
-        for (const char* key : {"DCP_ODIN_PERF", "DCP_ODIN_TRACE", "DCP_ODIN_OVERLAP", "DCP_ODIN_FPS_TEST", "DCP_RENDER_CATCH",
+        for (const char* key : {"DCP_ODIN_PERF", "DCP_ODIN_TRACE", "DCP_ODIN_OVERLAP", "DCP_ODIN_RESOLUTION", "DCP_ODIN_FPS_TEST", "DCP_RENDER_CATCH",
                                 "DCP_REPEAT_DRAW", "DCP_MERGE_DRAW", "DCP_VBLANK_NOW", "DCP_FLIP_NOW", "DCP_MAIN_PRIO", "DCP_NX_BOOST",
                                 "DCP_NX_SCHED", "DCP_ODIN_WORKERS", "DCP_TEX_HALF", "BOX64_PROFILE",
                                 "BOX64_DYNAREC_BIGBLOCK", "BOX64_DYNAREC_SAFEFLAGS"}) {
@@ -1051,8 +1051,40 @@ bool Rasterizer::GatherDraw(const GraphicsProgram& program, bool is_indexed, u32
     return added;
 }
 
+#ifdef __SWITCH__
+void Rasterizer::NoteFrameSent() {
+    PollFrame();
+    if (!frame_fence) {
+        frame_fence = gl::FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        frame_sent = frame_seen_busy = NxTick();
+        gl::Flush();
+    }
+}
+
+void Rasterizer::PollFrame() {
+    const u64 now = NxTick();
+    if (!frame_fence || now - frame_seen_busy < 4800) { // a quarter of a millisecond
+        return;
+    }
+    if (gl::ClientWaitSync(frame_fence, 0, 0) == GL_TIMEOUT_EXPIRED) {
+        frame_seen_busy = now;
+        return;
+    }
+    gl::DeleteSync(frame_fence);
+    frame_fence = nullptr;
+    // The last time it was seen busy: this thread may have been idle since.
+    const u64 busy = frame_seen_busy - frame_sent;
+    NxAdd(g_nx_prof.gpu_after, busy);
+    NxAdd(g_nx_prof.gpu_frames, 1);
+    if (busy > 4 * 19200) {
+        NxAdd(g_nx_prof.gpu_late, 1);
+    }
+}
+#endif
+
 void Rasterizer::IssueBatch() {
 #ifdef __SWITCH__
+    PollFrame();
     const u64 t0 = NxTick();
     NxAdd(g_nx_prof.batches, 1);
     NxAdd(g_nx_prof.batched, batch.Draws());

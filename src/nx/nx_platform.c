@@ -277,6 +277,7 @@ static void nx_cpu_register(const char *name);
 /* Only the installed Odin Asia title has this worker pool. Latch the policy
  * once so saving a menu choice cannot split a running pool across policies. */
 int nx_odin_fast;
+int nx_odin_overlap;
 volatile int nx_odin_fps_cap;
 static int odin_pool, odin_balance;
 static void odin_init_workers(const char *root, const char *sched, const char *choice) {
@@ -313,7 +314,9 @@ void nx_platform_thread_setup(const char *name, int ps4_prio) {
         if (odin_balance && worker >= 0) {
             // The GPU host retains priority 48 on core 2. Only the list builders
             // may use its idle cycles at 59. Do not pin any worker to one core.
-            const int ideal = worker % 3;
+            // Each frame uses four of them (part = id % 4). With frames overlapping, core 2 is busy with the frame
+            // before: they start on the other two and take core 2 when it is free.
+            const int ideal = nx_odin_overlap ? !(worker & 1) : worker % 3;
             rc_prio = svcSetThreadPriority(CUR_THREAD_HANDLE, 59);
             Result attempt = rc_prio ? rc_prio : svcSetThreadCoreMask(CUR_THREAD_HANDLE, ideal, 0x7);
             if (attempt) {
@@ -823,6 +826,8 @@ void nx_platform_init(void) {
     const char *baseline = getenv("DCP_ODIN_BASELINE");
     nx_odin_fast = !strcmp(nx_platform_root(), "sdmc:/switch/ps4nx/CUSA03873") &&
                    !(baseline && !strcmp(baseline, "1"));
+    const char *overlap = getenv("DCP_ODIN_OVERLAP");
+    nx_odin_overlap = nx_odin_fast && !(overlap && overlap[0] == '0');
     odin_init_workers(nx_platform_root(), getenv("DCP_NX_SCHED"), getenv("DCP_ODIN_WORKERS"));
     if (!strcmp(nx_platform_root(), "sdmc:/switch/ps4nx/CUSA03873")) {
         /* Off: the game counts time in frames, so a 50 fps cap slowed it and put voices ahead of the subtitles.

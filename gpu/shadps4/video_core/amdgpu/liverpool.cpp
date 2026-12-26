@@ -205,6 +205,10 @@ void Liverpool::Process(std::stop_token stoken) {
 
                 --num_submits;
                 std::scoped_lock lock2{submit_mutex};
+                if (curr_qid == GfxQueueId) {
+                    ++gfx_retired;
+                    done_cv.notify_all();
+                }
                 submit_cv.notify_all();
             }
         }
@@ -1880,6 +1884,7 @@ void Liverpool::SubmitGfx(std::span<const u32> dcb, std::span<const u32> ccb) {
     }
 
     std::scoped_lock lk{submit_mutex};
+    ++gfx_submitted;
     ++num_submits;
     work_retired = false;
     submit_cv.notify_one();

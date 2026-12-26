@@ -947,7 +947,13 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                     if (const auto request = receive_request()) {
                         Flip(request);
                         FRAME_END;
+                        // From the due time when it was only just missed: the polling below would otherwise hold
+                        // a game that always has a frame waiting at 58 fps.
+                        const auto due = last_flip + vblank_period;
                         last_flip = std::chrono::steady_clock::now();
+                        if (last_flip - due < std::chrono::microseconds(1500)) {
+                            last_flip = due;
+                        }
                         continue;
                     }
                 }
