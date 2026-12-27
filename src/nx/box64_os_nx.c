@@ -275,6 +275,121 @@ void nx_freeze_register_host(const char *name) {
     }
 }
 
+/* Where the GPU thread's time goes: for three busy stretches of a session it is looked at 500 times a second (paused
+ * for a few microseconds, its pc and callers read) and the most frequent places are written to the log as offsets
+ * into the runtime image, to be named with the release's ps4nx_runtime_symbols.elf. ODIN_SAMPLE=0 turns it off. */
+static int readable_u64(uintptr_t at);
+static volatile int g_sample_on;
+static pthread_t g_sample_thread;
+enum { SAMPLE_PCS = 8192, SAMPLE_CHAINS = 1024, SAMPLE_DEPTH = 6 };
+typedef struct { uint32_t at, count; } SamplePc;
+typedef struct { uint32_t at[SAMPLE_DEPTH], count; } SampleChain;
+static SamplePc g_sample_pcs[SAMPLE_PCS];
+static SampleChain g_sample_chains[SAMPLE_CHAINS];
+static int sample_pc_order(const void *a, const void *b) {
+    const uint32_t x = ((const SamplePc *)a)->count, y = ((const SamplePc *)b)->count;
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+static int sample_chain_order(const void *a, const void *b) {
+    const uint32_t x = ((const SampleChain *)a)->count, y = ((const SampleChain *)b)->count;
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+static void sample_report(unsigned samples, unsigned missed) {
+    extern void nx_platform_trace(const char *format, ...);
+    qsort(g_sample_pcs, SAMPLE_PCS, sizeof *g_sample_pcs, sample_pc_order);
+    qsort(g_sample_chains, SAMPLE_CHAINS, sizeof *g_sample_chains, sample_chain_order);
+    nx_platform_trace("Sample: %u looks at the GPU thread, %u not counted\n", samples, missed);
+    char line[400];
+    for (int i = 0; i < 240 && g_sample_pcs[i].count;) {
+        int used = 0;
+        for (int n = 0; n < 12 && i < 240 && g_sample_pcs[i].count; ++n, ++i)
+            used += snprintf(line + used, sizeof line - (size_t)used, " %x:%u", g_sample_pcs[i].at << 4, g_sample_pcs[i].count);
+        nx_platform_trace("SamplePc:%s\n", line);
+    }
+    for (int i = 0; i < 60 && g_sample_chains[i].count; ++i) {
+        int used = 0;
+        for (int k = 0; k < SAMPLE_DEPTH && g_sample_chains[i].at[k]; ++k)
+            used += snprintf(line + used, sizeof line - (size_t)used, " %x", g_sample_chains[i].at[k]);
+        nx_platform_trace("SampleCall: %u%s\n", g_sample_chains[i].count, used ? line : " ?");
+    }
+}
+static void *sample_worker(void *unused) {
+    (void)unused;
+    extern void nx_platform_host_thread_setup(const char *name, const char *key);
+    extern char _start[];
+    nx_platform_host_thread_setup("Sampler", "SAMPLE_THREAD");
+    const uintptr_t base = (uintptr_t)_start;
+    for (int round = 0; round < 3; ++round) {
+        while (!g_sample_on) svcSleepThread(100000000);
+        Handle h = 0;
+        for (int i = 0; i < g_host_thread_count; ++i)
+            if (!strcmp(g_host_threads[i].name, "GpuCommandProcessor")) h = g_host_threads[i].handle;
+        if (!h) return NULL;
+        memset(g_sample_pcs, 0, sizeof g_sample_pcs);
+        memset(g_sample_chains, 0, sizeof g_sample_chains);
+        unsigned samples = 0, missed = 0;
+        for (int n = 0; n < 5000; ++n) {
+            svcSleepThread(1900000 + (n % 7) * 40000); /* not in step with the frames */
+            ThreadContext ctx;
+            uintptr_t chain[SAMPLE_DEPTH] = {0};
+            if (R_FAILED(svcSetThreadActivity(h, ThreadActivity_Paused))) { ++missed; continue; }
+            const Result rc = svcGetThreadContext3(&ctx, h);
+            if (R_SUCCEEDED(rc)) {
+                const uintptr_t sp = (uintptr_t)ctx.sp;
+                uintptr_t f = (uintptr_t)ctx.fp;
+                chain[0] = (uintptr_t)ctx.lr;
+                /* The frames lie just above the stack pointer: one page query covers them. */
+                if (f >= sp && f - sp < 0x4000 && readable_u64(sp)) {
+                    for (int k = 1; k < SAMPLE_DEPTH && f >= sp && f - sp < 0x8000 && readable_u64(f + 8); ++k) {
+                        const uintptr_t next = ((const uintptr_t *)f)[0];
+                        chain[k] = ((const uintptr_t *)f)[1];
+                        if (next <= f) break;
+                        f = next;
+                    }
+                }
+            }
+            svcSetThreadActivity(h, ThreadActivity_Runnable);
+            if (R_FAILED(rc)) { ++missed; continue; }
+            ++samples;
+            const uint32_t at = (uint32_t)(((uintptr_t)ctx.pc.x - base) >> 4);
+            uint32_t slot = (at * 2654435761u) >> 19;
+            for (int probe = 0; probe < 64; ++probe, slot = (slot + 1) % SAMPLE_PCS) {
+                if (g_sample_pcs[slot].count && g_sample_pcs[slot].at != at) continue;
+                g_sample_pcs[slot].at = at;
+                ++g_sample_pcs[slot].count;
+                break;
+            }
+            SampleChain c = {{0}, 1};
+            uint32_t mix = 0;
+            for (int k = 0; k < SAMPLE_DEPTH && chain[k]; ++k) {
+                c.at[k] = (uint32_t)(chain[k] - base);
+                mix = (mix ^ c.at[k]) * 2654435761u;
+            }
+            slot = mix >> 22;
+            for (int probe = 0; probe < 64; ++probe, slot = (slot + 1) % SAMPLE_CHAINS) {
+                SampleChain *s = &g_sample_chains[slot];
+                if (s->count && memcmp(s->at, c.at, sizeof c.at)) continue;
+                memcpy(s->at, c.at, sizeof c.at);
+                ++s->count;
+                break;
+            }
+        }
+        sample_report(samples, missed);
+        g_sample_on = 0;
+        svcSleepThread(60000000000ll);
+    }
+    return NULL;
+}
+void nx_sample_busy_frames(int on) {
+    static int started;
+    if (on && !started) {
+        started = 1;
+        const char *v = getenv("DCP_ODIN_SAMPLE");
+        if (!(v && v[0] == '0')) pthread_create(&g_sample_thread, NULL, sample_worker, NULL);
+    }
+    g_sample_on = on;
+}
+
 static const char *thread_name_of(Handle h) {
     for (int i = 0; i < g_host_thread_count; ++i)
         if (g_host_threads[i].handle == h) return g_host_threads[i].name;

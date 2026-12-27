@@ -29,6 +29,8 @@
 #ifdef __SWITCH__
 #include "video_core/renderer_opengl/gl_rasterizer.h"
 extern "C" void nx_platform_trace(const char* format, ...);
+extern "C" void nx_platform_host_thread_setup(const char* name, const char* key);
+extern "C" void nx_sample_busy_frames(int on);
 extern "C" const char* nx_platform_root(void);
 #include <sys/stat.h>
 extern "C" void nx_platform_heap_info(uint64_t* total, uint64_t* free_bytes);
@@ -518,7 +520,118 @@ static bool IsGlyphAtlas(const Image& image) {
 }
 #endif
 
+#ifdef __SWITCH__
+namespace {
+/// On the checking thread. The memory is asked for again piece by piece: the game may free it at any time.
+bool HashOnCheckThread(const ContentChecker::Job& job, u64& hash) {
+    constexpr u64 Piece = 256 * 1024;
+    const VAddr address = reinterpret_cast<VAddr>(job.data);
+    if (ReadableSize(address, job.size) < job.size) {
+        return false;
+    }
+    if (!job.whole) {
+        hash = SampledHash(job.data, job.size);
+    } else if (job.size <= Piece) {
+        hash = XXH3_64bits(job.data, job.size);
+    } else {
+        static thread_local XXH3_state_t* const state = XXH3_createState();
+        XXH3_64bits_reset(state);
+        for (u64 at = 0; at < job.size; at += Piece) {
+            const u64 length = std::min(Piece, job.size - at);
+            if (ReadableSize(address + at, length) < length) {
+                return false;
+            }
+            XXH3_64bits_update(state, job.data + at, length);
+            std::this_thread::yield(); // the game's sound thread shares these cores
+        }
+        hash = XXH3_64bits_digest(state);
+    }
+    NxAdd(g_nx_prof.checks, 1);
+    NxAdd(g_nx_prof.check_bytes, job.whole ? job.size : 32 * 1024);
+    return true;
+}
+} // namespace
+
+// Textures on screen frame after frame: the game does not load another picture over them, and it draws new glyphs
+// only right after sceFont made them (NoteHostWrite). Everything else is still compared here, before it is used: a
+// texture that comes back after a pause, one that changes often, and one whose comparison found a difference.
+bool TextureCache::CheckedElsewhere(Image& image, u64 previous_use, bool glyphs) {
+    static const bool enabled = [] {
+        const char* v = std::getenv("DCP_TEX_CHECK");
+        const bool on = OdinPerf::Active() && !(v && v[0] == '0');
+        nx_platform_trace("Odin: textures compared %s\n", on ? "on another thread" : "on the render thread");
+        return on;
+    }();
+    constexpr u64 Pause = 4;          // frames out of use after which the memory may hold something else
+    constexpr u64 OftenWindow = 120;
+    constexpr u64 LargestWhole = 32ull << 20;
+    const auto& info = image.info;
+    const u64 last_glyph = host_write_frame.load(std::memory_order_relaxed);
+    if (!enabled || image.content_hash == 0 || frame - previous_use > Pause ||
+        host_write_generation.load(std::memory_order_acquire) != image.host_write_seen ||
+        (image.changes_often && frame - image.changed_frame <= OftenWindow) ||
+        (glyphs && last_glyph && frame - last_glyph <= 8)) {
+        image.check.reset();
+        return false;
+    }
+    const bool atlas = IsGlyphAtlas(image);
+    const bool small = info.guest_size <= 32 * 1024 || HashedWhole(info.num_bits, info.guest_size);
+    if (image.check) {
+        if (!image.check->done.load(std::memory_order_acquire)) {
+            return true;
+        }
+        const auto job = std::move(image.check);
+        image.check.reset();
+        const u64 expected = atlas || (job->whole && !small) ? image.full_hash
+                             : image.volatile_content && !small ? image.sampled_hash
+                                                                : image.content_hash;
+        if (!job->readable || job->hash != expected) {
+            if (job->whole && !small && !atlas) {
+                // Let the whole comparison run now instead of in its turn.
+                image.stable_checks = 0;
+                full_check_frame = frame;
+                full_check_bytes = 0;
+            }
+            return false;
+        }
+        if (job->whole && !small && !atlas) {
+            image.full_checked_frame = frame;
+            if (image.stable_checks < 3) ++image.stable_checks;
+        }
+    }
+    if (frame < image.next_check) {
+        return true;
+    }
+    VAddr source = info.guest_address;
+    u64 length = info.guest_size;
+    if (atlas) {
+        source += info.mips_layout[0].offset + MisalignedMacroShift(info, 0);
+        length = info.mips_layout[0].size;
+    }
+    const u64 size = ReadableSize(source, length);
+    if (size == 0 || size < length) {
+        return false;
+    }
+    bool whole = atlas || small;
+    if (!whole && !image.gpu_written && size <= LargestWhole) {
+        if (image.full_checked_frame == 0) {
+            return false; // the first whole hash is taken together with the sampled one
+        }
+        whole = frame - image.full_checked_frame >= 8ull << std::min<u32>(image.stable_checks, 3);
+    }
+    if (!checker) {
+        checker = std::make_unique<ContentChecker>(&HashOnCheckThread, [] {
+            nx_platform_host_thread_setup("TextureCheck", "CHECK_THREAD");
+        });
+    }
+    image.check = checker->Submit(reinterpret_cast<const u8*>(source), size, whole);
+    image.next_check = frame + (atlas || small ? 8 : 2);
+    return true;
+}
+#endif
+
 void TextureCache::Refresh(Image& image) {
+    const u64 previous_use = image.last_used_frame;
     image.last_used_frame = frame;
 #ifdef __SWITCH__
     if (!image.retry.CanTry(frame)) {
@@ -554,6 +667,11 @@ void TextureCache::Refresh(Image& image) {
         return;
     }
     image.checked_frame = frame;
+#ifdef __SWITCH__
+    if (CheckedElsewhere(image, previous_use, atlas || small_glyph_candidate)) {
+        return;
+    }
+#endif
 #ifdef __SWITCH__
     if (atlas) {
         // Match the exact range detiled in Upload, including the shifted last 16 KiB.
@@ -630,7 +748,7 @@ void TextureCache::Refresh(Image& image) {
         host_written = host_written && !image.gpu_written;
     }
 #ifdef __SWITCH__
-    const u64 t0 = OdinPerf::Active() ? 0 : NxTick();
+    const u64 t0 = NxTick();
     // A texture once caught changing where the four sampled windows do not look is hashed whole every time.
     constexpr u64 VolatileLimit = 32ull << 20;
     // Glyphs reach the game's glyph texture in the frames after sceFont draws them: only then is a volatile texture
@@ -703,7 +821,10 @@ void TextureCache::Refresh(Image& image) {
             image.full_checked_frame = frame ? frame : 1;
         }
     }
-    if (t0) g_nx_prof.refresh.fetch_add(NxTick() - t0, std::memory_order_relaxed);
+    if (t0) {
+        NxAdd(g_nx_prof.refresh, NxTick() - t0);
+        NxAdd(g_nx_prof.refreshes, 1);
+    }
     if (HashedWhole(info.num_bits, size) && size > 32 * 1024 && hash != image.content_hash && image.content_hash) {
         static u32 logged = 0;
         if (logged < 24) {
@@ -724,6 +845,8 @@ void TextureCache::Refresh(Image& image) {
     image.content_hash = hash;
 #ifdef __SWITCH__
     image.stable_checks = 0; // changed: full checks come often again
+    image.changes_often = image.changed_frame && frame - image.changed_frame <= 120;
+    image.changed_frame = frame ? frame : 1;
 #endif
     while (gl::GetError() != GL_NO_ERROR) {
     }
@@ -1403,6 +1526,8 @@ void TextureCache::NextFrame() {
                           (unsigned long long)((now[3] - last[3]) / 600));
         for (int i = 0; i < 4; ++i) last[i] = now[i];
         last_wall = wall;
+        // A busy stretch below 60 fps: find out which functions of this thread the time goes to (Sample lines).
+        if (OdinPerf::Active()) nx_sample_busy_frames(frame_ms > 17.6 && frame_ms < 60.0 && ms(0) > 6.0);
         if (OdinPerf::Odin()) {
             // Where draw time goes: shader lookup, render targets, textures/staging, vertices, uniforms, state, GL call.
             static u64 dl[8]{};
@@ -1444,6 +1569,13 @@ void TextureCache::NextFrame() {
                               sent ? double(gn[0] - gl_[0]) / 19200.0 / double(sent) : 0.0,
                               (unsigned long long)(gn[2] - gl_[2]), (unsigned long long)sent);
             for (int i = 0; i < 3; ++i) gl_[i] = gn[i];
+            static u64 hl[4]{};
+            const u64 hn[4] = {g_nx_prof.refreshes.load(), g_nx_prof.refresh.load(), g_nx_prof.checks.load(),
+                               g_nx_prof.check_bytes.load()};
+            nx_platform_trace("ProfTex: compared %.1f textures here in %.2f ms, %.1f (%.1f MB) on the other thread (per frame)\n",
+                              double(hn[0] - hl[0]) / 600.0, double(hn[1] - hl[1]) / 19200.0 / 600.0,
+                              double(hn[2] - hl[2]) / 600.0, double(hn[3] - hl[3]) / 1048576.0 / 600.0);
+            for (int i = 0; i < 4; ++i) hl[i] = hn[i];
             nx_platform_trace("Shaders: built=%u (%.0f ms, worst %.0f ms) from SD cache=%u\n", OdinPerf::programs_built,
                               OdinPerf::program_build_ms, OdinPerf::program_worst_ms, OdinPerf::programs_loaded);
             OdinPerf::programs_built = OdinPerf::programs_loaded = 0;

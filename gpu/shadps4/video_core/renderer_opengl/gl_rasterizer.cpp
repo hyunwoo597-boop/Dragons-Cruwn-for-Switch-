@@ -230,7 +230,7 @@ Rasterizer::Rasterizer(AmdGpu::Liverpool* liverpool_, const Capabilities& capabi
         std::printf("Odin: speed-ups %s%s\n", OdinPerf::Active() ? "on" : "OFF (ODIN_BASELINE=1 in nx.ini)",
                     std::getenv("DCP_ODIN_PERF") ? "; the old ODIN_PERF key is ignored" : "");
         for (const char* key : {"DCP_ODIN_PERF", "DCP_ODIN_TRACE", "DCP_ODIN_OVERLAP", "DCP_ODIN_RESOLUTION", "DCP_ODIN_FPS_TEST", "DCP_RENDER_CATCH",
-                                "DCP_REPEAT_DRAW", "DCP_MERGE_DRAW", "DCP_VBLANK_NOW", "DCP_FLIP_NOW", "DCP_MAIN_PRIO", "DCP_NX_BOOST",
+                                "DCP_REPEAT_DRAW", "DCP_MERGE_DRAW", "DCP_TEX_CHECK", "DCP_VBLANK_NOW", "DCP_FLIP_NOW", "DCP_MAIN_PRIO", "DCP_NX_BOOST",
                                 "DCP_NX_SCHED", "DCP_ODIN_WORKERS", "DCP_TEX_HALF", "BOX64_PROFILE",
                                 "BOX64_DYNAREC_BIGBLOCK", "BOX64_DYNAREC_SAFEFLAGS"}) {
             if (const char* value = std::getenv(key)) std::printf("Odin: nx.ini %s=%s\n", key, value);
@@ -767,8 +767,9 @@ void Rasterizer::BindStage(const Shader::Info& info, StageLocations& locations,
                 if (address != 0 && guest_size != 0) {
                     size = u32(memory->ClampRangeSize(address, guest_size));
                     // The game writes its constants to a new place for every draw, mostly with the same values.
-                    if (keep_buffers && locations.sent_buffers && bound.address != 0 && bound.size == guest_size &&
-                        size != 0 && bound.content.size() == size &&
+                    // Good for any draw as long as no fence was put behind the copy.
+                    if (locations.sent_buffers && bound.address != 0 && bound.size == guest_size &&
+                        bound.ring_epoch == shader_ring.Epoch() && size != 0 && bound.content.size() == size &&
                         std::memcmp(bound.content.data(), reinterpret_cast<const void*>(address), size) == 0) {
                         bound.address = address;
                         table[i] = (*locations.sent_buffers)[i];
@@ -782,13 +783,17 @@ void Rasterizer::BindStage(const Shader::Info& info, StageLocations& locations,
                 bound.size = 0;
                 bound.content.clear();
                 if (address != 0 && guest_size != 0) {
-                    offset = shader_ring.PushGuest(address, size, DwordAlignment);
+                    // Copying a few dozen bytes again is cheaper than looking for an equal copy.
+                    offset = OdinPerf::Active() && size <= 512
+                                 ? shader_ring.Push(reinterpret_cast<const void*>(address), size, DwordAlignment)
+                                 : shader_ring.PushGuest(address, size, DwordAlignment);
 #ifdef __SWITCH__
                     NxAdd(g_nx_prof.buffer_bytes, size);
 #endif
                     if (offset != StreamRing::NoOffset) {
                         bound.address = address;
                         bound.size = guest_size;
+                        bound.ring_epoch = shader_ring.Epoch();
                         if (size <= MaxComparedConstants) {
                             const auto* bytes = reinterpret_cast<const u8*>(address);
                             bound.content.assign(bytes, bytes + size);

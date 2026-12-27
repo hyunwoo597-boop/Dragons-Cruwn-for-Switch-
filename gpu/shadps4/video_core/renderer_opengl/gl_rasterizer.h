@@ -61,6 +61,9 @@ struct NxProfTicks {
     std::atomic<u64> batches{};     // merged draws issued, the guest draws in them, and the time that took
     std::atomic<u64> batched{};
     std::atomic<u64> batch_time{};
+    std::atomic<u64> refreshes{};   // textures compared on the render thread (refresh: time), and on the other
+    std::atomic<u64> checks{};
+    std::atomic<u64> check_bytes{};
     std::atomic<u64> gpu_after{};   // how long the GPU was still busy with a frame after all of it was sent
     std::atomic<u64> gpu_frames{};
     std::atomic<u64> gpu_late{};    // ... by more than 4 ms

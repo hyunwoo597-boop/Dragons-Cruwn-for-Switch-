@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include "video_core/renderer_opengl/gl_content_check.h"
 #include "video_core/amdgpu/cb_db_extent.h"
 #include "video_core/amdgpu/regs.h"
 #include "video_core/renderer_opengl/gl_api.h"
@@ -61,6 +62,10 @@ struct Image {
     u64 checked_frame = ~0ull;
     u64 last_used_frame{};
     TextureRetryBackoff retry{};
+    std::shared_ptr<ContentChecker::Job> check; ///< Switch: the comparison running on the other thread
+    u64 next_check{};
+    u64 changed_frame{};   ///< last upload
+    bool changes_often{};  ///< uploaded twice within a short time (a film): compared before every use
     SampledView view{};
 };
 
@@ -158,6 +163,11 @@ private:
     std::mutex host_write_mutex;
     std::array<HostWrite, HostWriteSlots> host_writes{};
     std::atomic<u64> host_write_generation{0};
+#ifdef __SWITCH__
+    /// True when the image can be used as it is: its content is compared on another thread, or was found unchanged.
+    bool CheckedElsewhere(Image& image, u64 previous_use, bool glyphs);
+    std::unique_ptr<ContentChecker> checker;
+#endif
     u64 full_check_frame{~0ull}; ///< Switch: the frame whose one whole-content check is used
     std::atomic<u64> host_write_frame{0}; ///< the frame of the last NoteHostWrite (sceFont drew a glyph)
     u64 full_check_bytes{};
