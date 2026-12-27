@@ -52,6 +52,7 @@ struct StageLocations {
     struct BoundBuffer {
         VAddr address{};
         u64 size{};
+        u64 ring_epoch{};        ///< of the copy in the ring
         std::vector<u8> content; ///< of a small one: the same constants at a new address need no new copy
     };
     struct BoundTexture {

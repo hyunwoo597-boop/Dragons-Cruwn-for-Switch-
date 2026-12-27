@@ -584,6 +584,15 @@ void nx_platform_host_thread_setup(const char *name, const char *key) {
         rc_mask = svcSetThreadCoreMask(CUR_THREAD_HANDLE, 2, split ? 0x4 : 0x7); /* split: core 2 is the GPU thread's */
         rc_prio = svcSetThreadPriority(CUR_THREAD_HANDLE, 48);
         svcSleepThread(-1);
+    } else if (!strcmp(key, "CHECK_THREAD")) {
+        /* Compares texture memory in the time the game's threads leave on cores 0 and 1. */
+        rc_mask = svcSetThreadCoreMask(CUR_THREAD_HANDLE, 0, 0x3);
+        rc_prio = svcSetThreadPriority(CUR_THREAD_HANDLE, 59);
+        svcSleepThread(-1);
+    } else if (!strcmp(key, "SAMPLE_THREAD")) {
+        rc_mask = svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 0x3);
+        rc_prio = svcSetThreadPriority(CUR_THREAD_HANDLE, 45); /* short and on time */
+        svcSleepThread(-1);
     }
     { extern void nx_freeze_register_host(const char *); nx_freeze_register_host(name); }
     s32 prio1 = -1;
@@ -821,6 +830,12 @@ void nx_platform_init(void) {
         setenv("MESA_SHADER_CACHE_DIR", nx_path(d, sizeof d, "cache"), 0);
     }
     load_ini();
+    if (!strcmp(nx_platform_root(), "sdmc:/switch/ps4nx/CUSA03873") && !getenv("DCP_ODIN_720_SET")) {
+        /* Once: everyone starts from 720p, also where 1080p was saved before frames overlapped. A later choice
+         * in the menu stays. */
+        nx_platform_save_ini("ODIN_RESOLUTION", "720p");
+        nx_platform_save_ini("ODIN_720_SET", "1");
+    }
     /* ODIN_PERF=0 from the FIX04 comparison test stayed in people's nx.ini and kept every Odin speed-up off
      * (12 ms instead of 8 ms of draw work in the same fights): that key is no longer read. For a comparison: ODIN_BASELINE=1. */
     const char *baseline = getenv("DCP_ODIN_BASELINE");
