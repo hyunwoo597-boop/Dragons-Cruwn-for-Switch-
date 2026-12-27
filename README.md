@@ -1,12 +1,13 @@
 # 소서리스 의상 모드 Obsidian Bikini
 
-**[모드 내려받기 (33MB)](https://github.com/hyunwoo597-boop/Dragons-Cruwn-for-Switch-/raw/mods/Sorceress_Obsidian_bikini.zip)**
+**[모드 내려받기 (34MB)](https://github.com/hyunwoo597-boop/Dragons-Cruwn-for-Switch-/raw/mods/Sorceress_Obsidian_bikini.zip)**
 
 색상 1~5번에 모두 적용됩니다. 모드 파일만 들어 있으며, 게임 데이터는 들어 있지 않습니다.
 
 ## 설치
 1. 위 링크에서 `Sorceress_Obsidian_bikini.zip`을 받습니다.
-2. 둘 중 편한 방법으로 넣습니다.
+2. 아래에서 편한 방법으로 넣습니다.
+   - **게임에서 바로 (19.5부터):** L3 + R3 → 설정 → 모드 → **온라인 모드 받기** 아래의 **소서리스 비키니**에서 A를 누릅니다. 이때는 1번의 내려받기가 필요 없습니다.
    - **휴대폰으로:** 게임에서 L3 + R3 → 설정 → 모드 → **휴대폰에서 모드 받기** → QR 코드를 찍고 zip을 보냅니다.
    - **SD카드로:** 압축을 풀어 나온 폴더를 `switch/ps4nx/CUSA10209/mods/`에 넣습니다.
 3. 다른 소서리스 의상 모드는 설정 → 모드에서 끕니다.
