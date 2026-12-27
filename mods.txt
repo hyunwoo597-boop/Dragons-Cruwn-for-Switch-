@@ -1,0 +1,2 @@
+# PS4NX online mods: folder, file, size, sha256, Korean name, English name (tab separated)
+Sorceress_Obsidian bikini	Sorceress_Obsidian_bikini.zip	33666292	49e921bb4361190f52ee538724ad752129a5d7f42832bf2bd851c8844c8933c0	소서리스 비키니	Sorceress Bikini
