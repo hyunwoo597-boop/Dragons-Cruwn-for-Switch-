@@ -109,31 +109,27 @@ void BindSamplerUnits(GLuint program, const Shader::Backend::GLSL::Stage* stage,
     }
 }
 
-/// The buffer table entries named by the stage's "<prefix>load(<entry>," calls.
+/// The buffer table entries the stage reads.
 u64 LoadedBuffers(const Shader::Backend::GLSL::Stage& stage, std::string_view prefix) {
-    u64 loaded = 0;
-    const std::string call = std::string(prefix) + "load(";
-    for (const std::string* text : {&stage.declarations, &stage.main}) {
-        for (size_t at = text->find(call); at != std::string::npos; at = text->find(call, at + 1)) {
-            const size_t digits = at + call.size();
-            u32 entry = 0;
-            size_t end = digits;
-            while (end < text->size() && (*text)[end] >= '0' && (*text)[end] <= '9' && entry < 64) {
-                entry = entry * 10 + u32((*text)[end++] - '0');
-            }
-            if (end == digits) {
-                if (text->compare(digits, 4, "int ") == 0) continue; // the function itself
-                return ~0ull;
-            }
-            if (entry >= 64) return ~0ull;
-            loaded |= 1ull << entry;
-        }
-    }
-    return loaded;
+    return Shader::Backend::GLSL::LoadedBuffers(stage.declarations, prefix) |
+           Shader::Backend::GLSL::LoadedBuffers(stage.main, prefix);
 }
 
 bool Mentions(const Shader::Backend::GLSL::Stage& stage, std::string_view word) {
     return stage.declarations.find(word) != std::string::npos || stage.main.find(word) != std::string::npos;
+}
+
+/// Nothing in the stages depends on which vertex, instance or draw they run for.
+bool Mergeable(const StageModule& vertex, const StageModule* fragment, PrimitiveExpansion expansion) {
+    if (expansion != PrimitiveExpansion::None) {
+        return false;
+    }
+    for (const char* word : {"dcp_vid", "dcp_iid", "gl_VertexID", "gl_InstanceID", "vs_base_vertex", "vs_base_instance"}) {
+        if (Mentions(vertex.glsl, word)) {
+            return false;
+        }
+    }
+    return !fragment || !Mentions(fragment->glsl, "gl_PrimitiveID");
 }
 
 void SyncStageUserData(Shader::Info& info, const Shader::ShaderParams& params) {
@@ -508,8 +504,21 @@ void StoreCachedProgram(GLuint program, u64 key) {
 
 GraphicsProgram* ShaderCache::Link(StageModule* vertex, StageModule* fragment,
                                    PrimitiveExpansion expansion) {
-    const auto sources = Shader::Backend::GLSL::LinkStages(
+    auto sources = Shader::Backend::GLSL::LinkStages(
         vertex->glsl, fragment ? &fragment->glsl : nullptr, expansion);
+    Shader::Backend::GLSL::DrawTables tables;
+#ifdef __SWITCH__
+    static const bool draw_tables = [this] {
+        const char* v = std::getenv("DCP_DRAW_TABLE");
+        const bool on = OdinPerf::Active() && target == Shader::Backend::GLSL::Target::Gles300 && gl::VertexAttribI4ui &&
+                        !(v && v[0] == '0');
+        nx_platform_trace("Odin: constants of merged draws %s\n", on ? "go with their vertices" : "are uniforms");
+        return on;
+    }();
+    if (draw_tables && Mergeable(*vertex, fragment, expansion)) {
+        tables = Shader::Backend::GLSL::AddDrawTables(sources.vertex, sources.fragment);
+    }
+#endif
     std::string error;
     const u64 report_key = vertex->info->pgm_hash ^ (fragment ? fragment->info->pgm_hash << 1 : 0);
 #ifdef __SWITCH__
@@ -529,7 +538,7 @@ GraphicsProgram* ShaderCache::Link(StageModule* vertex, StageModule* fragment,
         const GLuint cached = gl::CreateProgram();
         if (LoadCachedProgram(cached, cache_key)) {
             ++OdinPerf::programs_loaded;
-            return FinishLink(vertex, fragment, expansion, cached);
+            return FinishLink(vertex, fragment, expansion, cached, tables);
         }
         gl::DeleteProgram(cached);
     }
@@ -585,11 +594,12 @@ GraphicsProgram* ShaderCache::Link(StageModule* vertex, StageModule* fragment,
         OdinPerf::program_worst_ms = std::max(OdinPerf::program_worst_ms, ms);
     }
 #endif
-    return FinishLink(vertex, fragment, expansion, program);
+    return FinishLink(vertex, fragment, expansion, program, tables);
 }
 
 GraphicsProgram* ShaderCache::FinishLink(StageModule* vertex, StageModule* fragment,
-                                         PrimitiveExpansion expansion, GLuint program) {
+                                         PrimitiveExpansion expansion, GLuint program,
+                                         const Shader::Backend::GLSL::DrawTables& tables) {
     auto linked_program = std::make_unique<GraphicsProgram>();
     auto& out = *linked_program;
     out.handle = program;
@@ -609,10 +619,9 @@ GraphicsProgram* ShaderCache::FinishLink(StageModule* vertex, StageModule* fragm
     out.rect_inputs = gl::GetUniformLocation(program, "vs_rect_inputs");
     out.vs.loaded_buffers = LoadedBuffers(vertex->glsl, "vs_");
     out.fs.loaded_buffers = fragment ? LoadedBuffers(fragment->glsl, "fs_") : 0;
-    out.mergeable = expansion == PrimitiveExpansion::None && out.base_vertex < 0 && out.base_instance < 0 &&
-                    !Mentions(vertex->glsl, "dcp_vid") && !Mentions(vertex->glsl, "dcp_iid") &&
-                    !Mentions(vertex->glsl, "gl_VertexID") && !Mentions(vertex->glsl, "gl_InstanceID") &&
-                    (!fragment || !Mentions(fragment->glsl, "gl_PrimitiveID"));
+    out.mergeable = Mergeable(*vertex, fragment, expansion);
+    out.vs.draw_table = tables.vertex;
+    out.fs.draw_table = tables.fragment;
     state.UseProgram(program);
     if (const GLint ring = gl::GetUniformLocation(program, "dcp_ring"); ring >= 0) {
         gl::Uniform1i(ring, 0);
@@ -662,14 +671,18 @@ GraphicsProgram* ShaderCache::GetGraphics(const AmdGpu::Regs& regs, bool rect_ta
         (!has_ps || MatchesFsRuntimeKey(regs, slot.fs_key))) {
         auto* vertex = slot.program->vertex;
         SyncStageUserData(*vertex->info, vs_params);
-        if (vertex->spec.Matches(*vertex->info, vertex->spec.runtime_info, {}, false)) {
+        const auto still = [odin](StageModule& module) {
+            return odin ? StillMatches(module)
+                        : module.spec.Matches(*module.info, module.spec.runtime_info, {}, false);
+        };
+        if (still(*vertex)) {
             auto* fragment = slot.program->fragment;
             if (!fragment) {
                 if (odin) ++OdinPerf::shader_hits;
                 return slot.program;
             }
             SyncStageUserData(*fragment->info, ps_params);
-            if (fragment->spec.Matches(*fragment->info, fragment->spec.runtime_info, {}, false)) {
+            if (still(*fragment)) {
                 if (odin) ++OdinPerf::shader_hits;
                 return slot.program;
             }
@@ -728,36 +741,55 @@ void ShaderCache::ResyncStage(StageModule& module, const AmdGpu::ShaderProgram& 
 bool ShaderCache::StillMatches(StageModule& module) {
     const auto& info = *module.info;
     const auto full = [&] { return module.spec.Matches(info, module.spec.runtime_info, {}, false); };
-    // The permutation follows from the fetch shader and from the format and stride words of the descriptors. With the
-    // words of an earlier match, the answer is known without taking every descriptor apart again.
+    // The permutation follows from the fetch shader and from the format words of the descriptors. With the words of an
+    // earlier match, the answer is known without taking every descriptor apart again.
     const auto* fetch = Shader::Gcn::ParseFetchShaderPtr(info);
     const size_t attributes = fetch ? fetch->attributes.size() : 0;
     std::array<u32, 48> words;
-    if (!info.images.empty() || !info.samplers.empty() || !info.fmasks.empty() ||
-        attributes + info.buffers.size() * 2 > words.size() || info.sw_stage != SwStage::Vertex) {
+    if (!info.fmasks.empty() ||
+        attributes + info.buffers.size() * 2 + info.images.size() * 3 + info.samplers.size() > words.size() ||
+        (info.sw_stage != SwStage::Vertex && info.sw_stage != SwStage::Fragment)) {
         return full();
     }
     u32 count = 0;
     const auto raw = [](const AmdGpu::Buffer& sharp) { return std::bit_cast<std::array<u32, 4>>(sharp); };
-    constexpr u32 PaddingBits = 1u << 31; // of word 3, the type field: 0 in a valid buffer
+    constexpr u32 Present = 1u << 31; // of word 3, the type field: 0 in a valid buffer
     for (size_t i = 0; i < attributes; ++i) {
         const auto sharp = fetch->attributes[i].GetSharp(info);
-        words[count++] = (raw(sharp)[3] & ~PaddingBits) | (sharp ? PaddingBits : 0);
+        words[count++] = (raw(sharp)[3] & ~Present) | (sharp ? Present : 0);
     }
     for (const auto& desc : info.buffers) {
         const auto sharp = desc.GetSharp(info);
         words[count++] = raw(sharp)[1] & 0xFFFF0000u;
-        words[count++] = (raw(sharp)[3] & ~PaddingBits) | (sharp ? PaddingBits : 0);
+        words[count++] = (raw(sharp)[3] & ~Present) | (sharp ? Present : 0);
     }
-    auto& matched = module.matched;
+    for (const auto& desc : info.images) {
+        if (desc.is_written) {
+            return full(); // the number of bindings depends on the levels as well
+        }
+        const auto sharp = desc.GetSharp(info);
+        std::array<u32, 8> image{};
+        static_assert(sizeof(sharp) == sizeof(image));
+        std::memcpy(image.data(), &sharp, sizeof(image));
+        words[count++] = image[1] & 0xFFFFFF00u; // all but the address: format
+        words[count++] = image[3];               // component selection, levels, type
+        words[count++] = bool(sharp);
+    }
+    for (const auto& desc : info.samplers) {
+        const auto sharp = desc.GetSharp(info);
+        words[count++] = u32(bool(sharp)) << 2 | u32(sharp.force_unnormalized) << 1 | u32(sharp.force_degamma);
+    }
     const u64 generation = Shader::Gcn::FetchParseGeneration();
-    if (matched.valid && matched.fetch == fetch && matched.fetch_generation == generation &&
-        matched.count == count && std::memcmp(matched.words.data(), words.data(), count * sizeof(u32)) == 0) {
-        return true;
+    for (const auto& matched : module.matched) {
+        if (matched.valid && matched.fetch == fetch && matched.fetch_generation == generation &&
+            matched.count == count && std::memcmp(matched.words.data(), words.data(), count * sizeof(u32)) == 0) {
+            return true;
+        }
     }
     if (!full()) {
         return false;
     }
+    auto& matched = module.matched[module.next_matched++ % module.matched.size()];
     matched.fetch = fetch;
     matched.fetch_generation = generation;
     std::memcpy(matched.words.data(), words.data(), count * sizeof(u32));

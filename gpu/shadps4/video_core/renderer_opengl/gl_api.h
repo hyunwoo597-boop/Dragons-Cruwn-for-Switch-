@@ -142,6 +142,7 @@ using DcpDebugMessageControl = void(APIENTRY*)(GLenum, GLenum, GLenum, GLsizei, 
     X(DcpPfnReadPixels, ReadPixels)                                                                 \
     X(PFNGLPROGRAMBINARYPROC, ProgramBinary)                                                       \
     X(PFNGLPROGRAMPARAMETERIPROC, ProgramParameteri)                                               \
+    X(PFNGLVERTEXATTRIBI4UIPROC, VertexAttribI4ui)                                                 \
     X(DcpGetTexLevelParameteriv, GetTexLevelParameteriv)                                           \
     X(DcpDebugMessageCallback, DebugMessageCallback)                                               \
     X(DcpDebugMessageControl, DebugMessageControl)

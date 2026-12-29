@@ -230,7 +230,7 @@ Rasterizer::Rasterizer(AmdGpu::Liverpool* liverpool_, const Capabilities& capabi
         std::printf("Odin: speed-ups %s%s\n", OdinPerf::Active() ? "on" : "OFF (ODIN_BASELINE=1 in nx.ini)",
                     std::getenv("DCP_ODIN_PERF") ? "; the old ODIN_PERF key is ignored" : "");
         for (const char* key : {"DCP_ODIN_PERF", "DCP_ODIN_TRACE", "DCP_ODIN_OVERLAP", "DCP_ODIN_RESOLUTION", "DCP_ODIN_FPS_TEST", "DCP_RENDER_CATCH",
-                                "DCP_REPEAT_DRAW", "DCP_MERGE_DRAW", "DCP_TEX_CHECK", "DCP_VBLANK_NOW", "DCP_FLIP_NOW", "DCP_MAIN_PRIO", "DCP_NX_BOOST",
+                                "DCP_REPEAT_DRAW", "DCP_MERGE_DRAW", "DCP_DRAW_TABLE", "DCP_TEX_CHECK", "DCP_VBLANK_NOW", "DCP_FLIP_NOW", "DCP_MAIN_PRIO", "DCP_NX_BOOST",
                                 "DCP_NX_SCHED", "DCP_ODIN_WORKERS", "DCP_TEX_HALF", "BOX64_PROFILE",
                                 "BOX64_DYNAREC_BIGBLOCK", "BOX64_DYNAREC_SAFEFLAGS"}) {
             if (const char* value = std::getenv(key)) std::printf("Odin: nx.ini %s=%s\n", key, value);
@@ -250,6 +250,13 @@ Rasterizer::Rasterizer(AmdGpu::Liverpool* liverpool_, const Capabilities& capabi
     if (!gles) {
         gl::GenVertexArrays(1, &vertex_array);
     }
+#ifdef __SWITCH__
+    // Without an array these attributes read 0, which sends the shader to its uniforms.
+    if (gl::VertexAttribI4ui) {
+        gl::VertexAttribI4ui(Shader::Backend::GLSL::VertexTableLocation, 0, 0, 0, 0);
+        gl::VertexAttribI4ui(Shader::Backend::GLSL::FragmentTableLocation, 0, 0, 0, 0);
+    }
+#endif
     gl::GenFramebuffers(2, resolve_framebuffers);
     gl::GenTextures(1, &black_texture);
     state.BindForEdit(GL_TEXTURE_2D, black_texture);
@@ -707,6 +714,21 @@ u32 Rasterizer::BindTexture(const Shader::Info& info,
     return image->odin720 ? 2u : image->downscale;
 }
 
+void Rasterizer::SendTable(StageLocations& locations) {
+    if (locations.buffers < 0 || !locations.table_known) {
+        return;
+    }
+    const size_t bytes = locations.table_size * sizeof(locations.table[0]);
+    if (locations.sent_buffers &&
+        std::memcmp(locations.sent_buffers->data(), locations.table.data(), bytes) == 0) {
+        return;
+    }
+    if (!locations.sent_buffers) locations.sent_buffers.emplace();
+    std::memcpy(locations.sent_buffers->data(), locations.table.data(), bytes);
+    FlushBatch();
+    gl::Uniform2uiv(locations.buffers, GLsizei(locations.table_size), locations.table[0].data());
+}
+
 void Rasterizer::BindStage(const Shader::Info& info, StageLocations& locations,
                            const Shader::Backend::GLSL::Stage& glsl, bool keep_buffers,
                            bool keep_textures) {
@@ -729,9 +751,7 @@ void Rasterizer::BindStage(const Shader::Info& info, StageLocations& locations,
         // Only initialize, compare and copy entries consumed by this stage.
         std::array<std::array<u32, 2>, Shader::NUM_BUFFERS> table;
         const size_t used = std::max<size_t>(info.buffers.size(), 1);
-        const bool fast_table = OdinPerf::Active();
-        if (!fast_table) table = {};
-        else if (info.buffers.empty()) table[0] = {};
+        if (info.buffers.empty()) table[0] = {};
         const auto& regs = liverpool->regs;
         if (locations.bound_buffers.size() != info.buffers.size()) {
             locations.bound_buffers.assign(info.buffers.size(), {});
@@ -757,8 +777,8 @@ void Rasterizer::BindStage(const Shader::Info& info, StageLocations& locations,
 #endif
                 // The same memory as for the draw before, and nothing wrote to it since: the copy in the ring stands.
                 if (keep_buffers && address != 0 && bound.address == address && bound.size == guest_size &&
-                    locations.sent_buffers && !liverpool->MemoryWritten(address, guest_size)) {
-                    table[i] = (*locations.sent_buffers)[i];
+                    locations.table_known && !liverpool->MemoryWritten(address, guest_size)) {
+                    table[i] = locations.table[i];
 #ifdef __SWITCH__
                     NxAdd(g_nx_prof.buffers_kept, 1);
 #endif
@@ -768,11 +788,11 @@ void Rasterizer::BindStage(const Shader::Info& info, StageLocations& locations,
                     size = u32(memory->ClampRangeSize(address, guest_size));
                     // The game writes its constants to a new place for every draw, mostly with the same values.
                     // Good for any draw as long as no fence was put behind the copy.
-                    if (locations.sent_buffers && bound.address != 0 && bound.size == guest_size &&
+                    if (locations.table_known && bound.address != 0 && bound.size == guest_size &&
                         bound.ring_epoch == shader_ring.Epoch() && size != 0 && bound.content.size() == size &&
                         std::memcmp(bound.content.data(), reinterpret_cast<const void*>(address), size) == 0) {
                         bound.address = address;
-                        table[i] = (*locations.sent_buffers)[i];
+                        table[i] = locations.table[i];
 #ifdef __SWITCH__
                         NxAdd(g_nx_prof.buffers_kept, 1);
 #endif
@@ -843,21 +863,12 @@ void Rasterizer::BindStage(const Shader::Info& info, StageLocations& locations,
                 table[i] = {};
             }
         }
-        bool changed;
-        if (fast_table) {
-            auto& sent = locations.sent_buffers;
-            const size_t bytes = used * sizeof(table[0]);
-            changed = !sent || std::memcmp(sent->data(), table.data(), bytes) != 0;
-            if (changed) {
-                if (!sent) sent.emplace();
-                std::memcpy(sent->data(), table.data(), bytes);
-            }
-        } else {
-            changed = UniformChanged(locations.sent_buffers, table);
-        }
-        if (changed) {
-            FlushBatch();
-            gl::Uniform2uiv(locations.buffers, GLsizei(used), table[0].data());
+        std::memcpy(locations.table.data(), table.data(), used * sizeof(table[0]));
+        locations.table_size = u32(used);
+        locations.table_known = true;
+        // With a draw table it depends on the draw whether the uniforms are read: GatherDraw and Draw see to it.
+        if (locations.draw_table.count == 0) {
+            SendTable(locations);
         }
     }
     const u32 num_textures = u32(glsl.samplers.size());
@@ -972,7 +983,7 @@ static const VertexFormat* CachedVertexFormat(AmdGpu::DataFormat data, AmdGpu::N
 }
 
 // MERGE_DRAW=0 in nx.ini turns it off.
-bool Rasterizer::GatherDraw(const GraphicsProgram& program, bool is_indexed, u32 index_offset, u32 first_vertex) {
+bool Rasterizer::GatherDraw(GraphicsProgram& program, bool is_indexed, u32 index_offset, u32 first_vertex) {
     static const bool enabled = [this] {
         const char* v = std::getenv("DCP_MERGE_DRAW");
         const bool on = OdinPerf::Active() && ring.Persistent() && !(v && v[0] == '0');
@@ -1025,6 +1036,41 @@ bool Rasterizer::GatherDraw(const GraphicsProgram& program, bool is_indexed, u32
             .location = attrib.semantic,
         };
     }
+    // Where the draw's constants are goes with its vertices: draws that differ only in constants stay together.
+    std::array<std::array<u32, 4>, 2> entries{};
+    if (count + entries.size() <= sources.size()) {
+        static constexpr std::array<VertexFormat, 4> Formats{{{1, GL_UNSIGNED_INT, false, true},
+                                                              {2, GL_UNSIGNED_INT, false, true},
+                                                              {3, GL_UNSIGNED_INT, false, true},
+                                                              {4, GL_UNSIGNED_INT, false, true}}};
+        for (const bool pixel : {false, true}) {
+            auto& locations = pixel ? program.fs : program.vs;
+            const auto& wanted = locations.draw_table;
+            if (wanted.count == 0) {
+                continue;
+            }
+            bool complete = true;
+            for (u32 i = 0; i < wanted.count; ++i) {
+                const auto& [offset, dwords] = locations.table[wanted.buffers[i]];
+                entries[pixel][i] = Shader::Backend::GLSL::PackTableEntry(offset, dwords);
+                complete &= entries[pixel][i] != 0;
+            }
+            if (!complete) {
+                SendTable(locations);
+            }
+            sources[count++] = {
+                .data = reinterpret_cast<const u8*>(entries[pixel].data()),
+                .size = sizeof(entries[pixel]),
+                .format = &Formats[wanted.count - 1],
+                .stride = 0,
+                .bytes = wanted.count * u32(sizeof(u32)),
+                .location = pixel ? Shader::Backend::GLSL::FragmentTableLocation
+                                  : Shader::Backend::GLSL::VertexTableLocation,
+            };
+        }
+    } else if (program.vs.draw_table.count || program.fs.draw_table.count) {
+        return false;
+    }
     // GL's own default where the driver cannot choose.
     const bool provoking_first = (!gles || gl::ProvokingVertex) &&
                                  regs.polygon_control.provoking_vtx_last != AmdGpu::ProvokingVtxLast::Last;
@@ -1051,7 +1097,7 @@ bool Rasterizer::GatherDraw(const GraphicsProgram& program, bool is_indexed, u32
         added = add(static_cast<const u32*>(nullptr));
     }
     if (added) {
-        batch_program = const_cast<GraphicsProgram*>(&program);
+        batch_program = &program;
     }
     return added;
 }
@@ -1924,6 +1970,8 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const Vulkan::PreparedD
     const bool gathered = GatherDraw(*program, is_indexed, index_offset, vertex_offset);
     if (!gathered) {
         FlushBatch();
+        SendTable(program->vs); // its table attributes are off and read as 0
+        SendTable(program->fs);
     }
     const bool prepared =
         gathered      ? true

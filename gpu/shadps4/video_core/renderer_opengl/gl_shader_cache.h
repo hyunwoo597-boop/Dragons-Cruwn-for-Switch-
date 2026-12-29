@@ -11,6 +11,7 @@
 #include <unordered_set>
 #include <vector>
 #include <tsl/robin_map.h>
+#include "shader_recompiler/backend/glsl/draw_table.h"
 #include "shader_recompiler/backend/glsl/emit_glsl.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/recompiler.h"
@@ -35,7 +36,8 @@ struct StageModule {
         u32 count{};
         bool valid{};
     };
-    Matched matched{};
+    std::array<Matched, 4> matched{}; ///< draws alternate between a few textures and buffers
+    u32 next_matched{};
 };
 
 struct StageLocations {
@@ -46,8 +48,14 @@ struct StageLocations {
     std::vector<GLint> sampler_shifts; ///< <name>_sh of each fetch sampler, or -1
     std::vector<u8> sent_shifts;
     std::optional<std::array<u32, Shader::NUM_USER_DATA_REGS>> sent_user_data;
-    std::optional<std::array<std::array<u32, 2>, Shader::NUM_BUFFERS>> sent_buffers;
-    /// Guest buffers behind sent_buffers and the descriptors behind the texture units, as the last bind of this stage
+    using BufferTable = std::array<std::array<u32, 2>, Shader::NUM_BUFFERS>;
+    std::optional<BufferTable> sent_buffers;
+    /// What the current draw reads. The uniforms (sent_buffers) follow only when the draw needs them.
+    BufferTable table{};
+    u32 table_size{};
+    bool table_known{};
+    Shader::Backend::GLSL::DrawTable draw_table; ///< entries that merged draws carry with their vertices
+    /// Guest buffers behind table and the descriptors behind the texture units, as the last bind of this stage
     /// left them. Only good for a draw that repeats the state of the one before it.
     struct BoundBuffer {
         VAddr address{};
@@ -157,7 +165,8 @@ private:
                           Shader::Backend::GLSL::PrimitiveExpansion expansion);
     GraphicsProgram* FinishLink(StageModule* vertex, StageModule* fragment,
                                 Shader::Backend::GLSL::PrimitiveExpansion expansion,
-                                GLuint program);
+                                GLuint program,
+                                const Shader::Backend::GLSL::DrawTables& tables);
     void ReportOnce(u64 key, const std::string& what);
 
     GlState& state;

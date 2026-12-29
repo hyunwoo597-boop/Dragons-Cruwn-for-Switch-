@@ -612,6 +612,11 @@ add_executable(dcp-draw-batch-tests EXCLUDE_FROM_ALL tests/draw_batch_tests.cpp)
 set_target_properties(dcp-draw-batch-tests PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_include_directories(dcp-draw-batch-tests PRIVATE gpu/shim gpu/shadps4)
 
+# Focused tests of the constant tables merged draws carry (draw_table.h); no OpenGL. Not part of the default build.
+add_executable(dcp-draw-table-tests EXCLUDE_FROM_ALL tests/draw_table_tests.cpp)
+set_target_properties(dcp-draw-table-tests PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(dcp-draw-table-tests PRIVATE gpu/shim gpu/shadps4)
+
 # Focused tests of the thread that compares texture memory (gl_content_check.h); no OpenGL. Not part of the default build.
 find_package(Threads)
 add_executable(dcp-content-check-tests EXCLUDE_FROM_ALL tests/content_check_tests.cpp)

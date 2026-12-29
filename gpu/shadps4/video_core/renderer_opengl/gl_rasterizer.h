@@ -246,7 +246,7 @@ private:
                           bool rect_list);
     void SetEnabledAttributes(u32 wanted);
     /// Adds the draw to `batch` instead of issuing it; false when it has to be issued by itself.
-    bool GatherDraw(const GraphicsProgram& program, bool is_indexed, u32 index_offset, u32 first_vertex);
+    bool GatherDraw(GraphicsProgram& program, bool is_indexed, u32 index_offset, u32 first_vertex);
     /// Issues the gathered draws. Goes before anything that changes state they depend on.
     void FlushBatch() {
         if (!batch.Empty()) {
@@ -254,6 +254,8 @@ private:
         }
     }
     void IssueBatch();
+    /// The uniforms that say where a stage's buffers are, if they are not what the draw reads.
+    void SendTable(StageLocations& locations);
 #ifdef __SWITCH__
     /// Whether the GPU itself is what holds the frame rate back (ProfGpu line).
     GLsync frame_fence{};
