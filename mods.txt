@@ -1,6 +1,6 @@
 # PS4NX online mods: folder, file, size, sha256, Korean name, English name (tab separated)
 Sorceress_Obsidian bikini	Sorceress_Obsidian_bikini.zip	35742113	e82f956ff0f16f3c74c10c66bb2d249e226047028e0eecb4d2c3f5e6a123e0a3	소서리스 비키니	Sorceress Bikini
-Fighter_DND2	Fighter_DND2.zip	8749225	10e6fcf0a2b76a49a77b33e4b27db9ceff4764489860b27690ec73259559e77d	던전드래곤2 파이터	D&D2 Fighter
-Elf_DND2	Elf_DND2.zip	5345937	e553445ddaea696380ea45350da1bcc4add721cc0f2f821bbe5bf7d5c9f30410	던전드래곤2 엘프	D&D2 Elf
-Wizard_DND2	Wizard_DND2.zip	7722925	b34eb6b38c19fab21314c7d7aa876076fc40b2d41e7fef45d9f86f7b6c45f2ed	던전드래곤2 위저드	D&D2 Wizard
-Dwarf_DND2	Dwarf_DND2.zip	10252505	e579e7eb910e0e09069b9d321314a4107702ca41cc7e228bc41f6812214a58f9	던전드래곤2 드워프	D&D2 Dwarf
+Fighter_DND2	Fighter_DND2.zip	8775671	b0f2979d88c4e7fca594c3af5eec02de6b0746d011f789f8ddd57e208ed3c029	던전드래곤2 파이터	D&D2 Fighter
+Elf_DND2	Elf_DND2.zip	5354143	79f74723e917fd63e6bad381aac5acde9bbaf5b6b13618aa2a611b44a013cf46	던전드래곤2 엘프	D&D2 Elf
+Wizard_DND2	Wizard_DND2.zip	7726846	91df40a2f6b325b846ac9cb899c800c6aeb8a814107de0397fc61d321bdba36d	던전드래곤2 위저드	D&D2 Wizard
+Dwarf_DND2	Dwarf_DND2.zip	10244567	6c430e539f06e70356b93696798bef53db5c2591362a4406b79ba0d52b32766c	던전드래곤2 드워프	D&D2 Dwarf
